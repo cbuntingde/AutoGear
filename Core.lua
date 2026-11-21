@@ -1,0 +1,631 @@
+-- AutoGear Core.lua: addon object, saved variables, compat helpers, scoring,
+-- event routing, and slash commands.
+local ADDON, NS = ...
+
+AutoGear = AutoGear or {}
+local AG = AutoGear
+AG.version = "1.1.0"
+
+-- Forever detection: Interface 16001 (WOW_PROJECT_CAMELOT when defined,
+-- else build number check, mirroring Pawn's VgerCore approach).
+local _, _, _, interface = GetBuildInfo()
+AG.isForever = (WOW_PROJECT_ID ~= nil and WOW_PROJECT_CAMELOT ~= nil and WOW_PROJECT_ID == WOW_PROJECT_CAMELOT)
+    or (type(interface) == "number" and interface >= 16000 and interface < 20000)
+
+-- Compat: prefer C_ namespaces, fall back to globals.
+local C_Item = C_Item
+local C_Container = C_Container
+
+function AG.GetItemInfo(link)
+    if C_Item and C_Item.GetItemInfo then
+        return C_Item.GetItemInfo(link)
+    end
+    return GetItemInfo(link)
+end
+
+function AG.GetItemInfoInstant(link)
+    if C_Item and C_Item.GetItemInfoInstant then
+        return C_Item.GetItemInfoInstant(link)
+    end
+    return nil
+end
+
+-- Equippability/usability live in C_Item on current clients; the old global
+-- wrappers are gone. Testing only the global skipped every bag item silently.
+-- Item IDs are what Blizzard's own UI passes.
+function AG.IsEquippable(link)
+    local fn = (C_Item and C_Item.IsEquippableItem) or IsEquippableItem
+    if not fn then return true end
+    local id = AG.GetItemInfoInstant(link)
+    local ok, result = pcall(fn, id or link)
+    if not ok then ok, result = pcall(fn, link) end
+    if not ok or result == nil then return true end
+    return result
+end
+
+function AG.IsUsable(link)
+    local fn = (C_Item and C_Item.IsUsableItem) or IsUsableItem
+    if not fn then return true end
+    local id = AG.GetItemInfoInstant(link)
+    local ok, usable = pcall(fn, id or link)
+    if not ok then ok, usable = pcall(fn, link) end
+    if not ok or usable == nil then return true end
+    return usable
+end
+
+-- Name-based equipping is unproven on Forever (no shipped addon calls it);
+-- the bag-item "use" call below is proven (BagBrother, Scrap right-click-equip
+-- through it). First working method wins; the return tells which one ran.
+function AG.EquipAction(action)
+    if InCombatLockdown() then return false end
+    if C_Item and C_Item.EquipItemByName then
+        C_Item.EquipItemByName(action.link, action.slot)
+        return "name"
+    elseif EquipItemByName then
+        EquipItemByName(action.link, action.slot)
+        return "name"
+    else
+        local bag, invSlot = action.bag, action.invSlot
+        if bag and invSlot then
+            if C_Container and C_Container.UseContainerItem then
+                C_Container.UseContainerItem(bag, invSlot)
+                return "use"
+            elseif UseContainerItem then
+                UseContainerItem(bag, invSlot)
+                return "use"
+            end
+        end
+    end
+    return false
+end
+
+-- True when the client can equip into an exact slot. Without it the fallback
+-- "use" call picks its own slot, so dual-slot upgrades must beat BOTH sides.
+function AG.HasSlotTargetedEquip()
+    return (C_Item and C_Item.EquipItemByName) or EquipItemByName
+end
+
+-- Bag helpers across C_Container / legacy APIs.
+local NUM_BAG_SLOTS = NUM_BAG_SLOTS or 4
+function AG.EachBagSlot(fn)
+    for bag = 0, NUM_BAG_SLOTS do
+        local slots = 0
+        if C_Container and C_Container.GetContainerNumSlots then
+            slots = C_Container.GetContainerNumSlots(bag) or 0
+        elseif GetContainerNumSlots then
+            slots = GetContainerNumSlots(bag) or 0
+        end
+        for slot = 1, slots do
+            local link = nil
+            if C_Container and C_Container.GetContainerItemLink then
+                link = C_Container.GetContainerItemLink(bag, slot)
+            elseif GetContainerItemLink then
+                link = GetContainerItemLink(bag, slot)
+            end
+            if link then fn(bag, slot, link) end
+        end
+    end
+end
+
+-- Saved variables.
+local DEFAULTS = { specKey = nil, scaleName = nil, autoQuest = true, autoEquip = true, equipBinds = false, verbose = true, lockWeapons = true, skipTools = true, minimapShown = true, minimapAngle = 220 }
+local function ApplyDefaults(db)
+    for k, v in pairs(DEFAULTS) do
+        if db[k] == nil then db[k] = v end
+    end
+    return db
+end
+
+-- Settings are saved per character. The saved root holds every character's
+-- profile in `chars`; a metatable forwards AutoGearDB.<setting> to the active
+-- one, so the rest of the addon keeps using AutoGearDB unchanged. A character
+-- seen for the first time inherits the shared options (not spec/scale) from
+-- another character of the same class.
+local SETTING_KEYS = {
+    "specKey", "scaleName", "scalePinned", "autoQuest", "autoEquip", "equipBinds",
+    "verbose", "lockWeapons", "skipTools", "minimapShown", "minimapAngle", "log",
+}
+
+function NS.CharacterKey()
+    local name = UnitName and UnitName("player")
+    local realm = GetRealmName and GetRealmName()
+    if type(name) ~= "string" or type(realm) ~= "string" then return nil end
+    return name .. " - " .. realm
+end
+
+local function IsRootKey(key)
+    return key == "chars" or key == "schema" or key == "activeKey"
+end
+
+local function CopySharedSettings(from, to)
+    for _, key in ipairs(SETTING_KEYS) do
+        if key ~= "specKey" and key ~= "scaleName" and key ~= "scalePinned" and key ~= "log" then
+            to[key] = from[key]
+        end
+    end
+end
+
+function NS.InitSettingsDB()
+    local root = type(AutoGearDB) == "table" and AutoGearDB or {}
+    AutoGearDB = root
+    local key = NS.CharacterKey()
+    if not key then return end -- player unit not ready yet; retried at login
+    local classToken = UnitClass and select(2, UnitClass("player")) or nil
+    local chars = rawget(root, "chars")
+    if type(chars) ~= "table" then
+        chars = {}
+        rawset(root, "chars", chars)
+    end
+
+    local profile = chars[key]
+    local fresh = false
+    if rawget(root, "schema") ~= 2 then
+        -- one-time migration of the old flat table to the current character
+        local legacy = {}
+        for _, setting in ipairs(SETTING_KEYS) do
+            local value = rawget(root, setting)
+            if value ~= nil then
+                legacy[setting] = value
+                rawset(root, setting, nil)
+            end
+        end
+        -- The flat table belonged to whoever logged out last. Only keep a
+        -- spec/scale that matches this character's class.
+        local legacySpec = legacy.specKey and NS.SPEC_BY_KEY and NS.SPEC_BY_KEY[legacy.specKey]
+        if legacySpec and classToken and legacySpec.class ~= classToken then
+            legacy.specKey, legacy.scaleName, legacy.scalePinned = nil, nil, nil
+        end
+        if next(legacy) then
+            if type(profile) ~= "table" then
+                profile = {}
+                chars[key] = profile
+            end
+            for setting, value in pairs(legacy) do profile[setting] = value end
+        end
+        rawset(root, "schema", 2)
+    end
+
+    if type(profile) ~= "table" then
+        profile = {}
+        chars[key] = profile
+        fresh = true
+    end
+    profile.class = classToken
+    if fresh then
+        -- Copy the toggles from another character of the same class, but
+        -- never the spec or scale: those are matched for this character.
+        local template
+        for otherKey, other in pairs(chars) do
+            if otherKey ~= key and type(other) == "table" and other.class == classToken then
+                template = other
+                break
+            end
+        end
+        if template then CopySharedSettings(template, profile) end
+    end
+
+    rawset(root, "activeKey", key)
+    if getmetatable(root) then return end
+    setmetatable(root, {
+        __index = function(t, k)
+            if IsRootKey(k) then return rawget(t, k) end
+            local active = rawget(t, "chars")[rawget(t, "activeKey")]
+            return active and active[k]
+        end,
+        __newindex = function(t, k, v)
+            if IsRootKey(k) then rawset(t, k, v) return end
+            local activeKey = rawget(t, "activeKey")
+            local active = rawget(t, "chars")[activeKey]
+            if not active then
+                active = {}
+                rawget(t, "chars")[activeKey] = active
+            end
+            active[k] = v
+        end,
+    })
+end
+
+function AG.GetSpec()
+    local key = AutoGearDB and AutoGearDB.specKey or nil
+    return key and NS.SPEC_BY_KEY[key] or nil
+end
+
+function AG.SetSpec(spec)
+    AutoGearDB.specKey = spec and spec.key or nil
+    -- Re-suggest the Pawn scale whenever the target spec changes, unless the
+    -- user pinned a scale explicitly with "/ag scale <name>".
+    if spec and not (AutoGearDB and AutoGearDB.scalePinned) then
+        local suggested = NS.Pawn.SuggestScale(spec)
+        if suggested then AutoGearDB.scaleName = suggested end
+    end
+    if NS.ResetFailedLinks then NS.ResetFailedLinks() end
+    if NS.UI and NS.UI.Refresh then NS.UI.Refresh() end
+end
+
+-- True while an item link is still in the bags. Used after an equip attempt:
+-- still present means the client silently refused it (unique-equipped,
+-- proficiency, level) and the link should be backed off.
+function AG.BagHasLink(link)
+    if not link then return false end
+    local found = false
+    AG.EachBagSlot(function(_, _, bagLink)
+        if bagLink == link then found = true end
+    end)
+    return found
+end
+
+-- C_Item.GetItemStats() keys are GlobalStrings constant names. Normalize the
+-- spelling before lookup so client-side key drift (ARMOR vs RESISTANCE0_NAME,
+-- FIRE_DAMAGE_DONE vs FIRE_SPELL_DAMAGE, legacy regen names) still lands on
+-- the Pawn-style stat names used by Specs.lua weights.
+local STAT_ALIASES = {
+    STRENGTH = "Strength",
+    AGILITY = "Agility",
+    STAMINA = "Stamina",
+    INTELLECT = "Intellect",
+    SPIRIT = "Spirit",
+    MANA = "Mana",
+    HEALTH = "Health",
+    ARMOR = "Armor",
+    EXTRA_ARMOR = "Armor",
+    POWER_REGEN0 = "Mp5",
+    MANA_REGENERATION = "Mp5",
+    HEALTH_REGEN = "Hp5",
+    HEALTH_REGENERATION = "Hp5",
+    ATTACK_POWER = "Ap",
+    RANGED_ATTACK_POWER = "Rap",
+    FERAL_ATTACK_POWER = "FeralAp",
+    SPELL_DAMAGE_DONE = "SpellDamage",
+    SPELL_HEALING_DONE = "Healing",
+    SPELL_POWER = "SpellPower",
+    DAMAGE_PER_SECOND = "Dps",
+    DAMAGE_PER_SECOND_SHORT_RANGED = "Dps",
+    HIT_RATING = "HitRating",
+    HIT_MELEE_RATING = "HitRating",
+    HIT_RANGED_RATING = "HitRating",
+    HIT_SPELL_RATING = "SpellHitRating",
+    CRIT_RATING = "CritRating",
+    CRIT_MELEE_RATING = "CritRating",
+    CRIT_RANGED_RATING = "CritRating",
+    CRIT_SPELL_RATING = "SpellCritRating",
+    HASTE_RATING = "HasteRating",
+    HASTE_MELEE_RATING = "HasteRating",
+    HASTE_RANGED_RATING = "HasteRating",
+    HASTE_SPELL_RATING = "SpellHasteRating",
+    SPELL_PENETRATION = "SpellPenetration",
+    DEFENSE_SKILL_RATING = "DefenseRating",
+    DODGE_RATING = "DodgeRating",
+    PARRY_RATING = "ParryRating",
+    BLOCK_RATING = "BlockRating",
+    BLOCK_VALUE = "BlockValue",
+    EXPERTISE_RATING = "ExpertiseRating",
+    EXPERTISE_MELEE_RATING = "ExpertiseRating",
+    EXPERTISE_RANGED_RATING = "ExpertiseRating",
+    ARMOR_PENETRATION_RATING = "ArmorPenetration",
+    ARMOR_PENETRATION = "ArmorPenetration",
+    RESILIENCE_RATING = "ResilienceRating",
+    FIRE_DAMAGE_DONE = "FireSpellDamage",
+    FIRE_SPELL_DAMAGE = "FireSpellDamage",
+    FROST_DAMAGE_DONE = "FrostSpellDamage",
+    FROST_SPELL_DAMAGE = "FrostSpellDamage",
+    ARCANE_DAMAGE_DONE = "ArcaneSpellDamage",
+    ARCANE_SPELL_DAMAGE = "ArcaneSpellDamage",
+    SHADOW_DAMAGE_DONE = "ShadowSpellDamage",
+    SHADOW_SPELL_DAMAGE = "ShadowSpellDamage",
+    NATURE_DAMAGE_DONE = "NatureSpellDamage",
+    NATURE_SPELL_DAMAGE = "NatureSpellDamage",
+    HOLY_DAMAGE_DONE = "HolySpellDamage",
+    HOLY_SPELL_DAMAGE = "HolySpellDamage",
+}
+
+-- Physical armor is RESISTANCE0_NAME in GetItemStats; 1..6 are the schools.
+local RESIST_NAMES = {
+    RESISTANCE0_NAME = "Armor",
+    RESISTANCE1_NAME = "HolyResist",
+    RESISTANCE2_NAME = "FireResist",
+    RESISTANCE3_NAME = "NatureResist",
+    RESISTANCE4_NAME = "FrostResist",
+    RESISTANCE5_NAME = "ShadowResist",
+    RESISTANCE6_NAME = "ArcaneResist",
+}
+
+local function StatNameForKey(key)
+    if type(key) ~= "string" then return nil end
+    local name = RESIST_NAMES[key]
+    if name then return name end
+    local mod = key:match("^ITEM_MOD_(.+)$")
+    if not mod then return nil end
+    return STAT_ALIASES[mod:gsub("_SHORT$", "")]
+end
+
+function AG.GetItemStats(link)
+    local fn = (C_Item and C_Item.GetItemStats) or GetItemStats
+    if not fn then return nil end
+    local ok, stats = pcall(fn, link)
+    if ok and type(stats) == "table" then return stats end
+    return nil
+end
+
+-- Unified scoring: Pawn scale value first, built-in spec weights fallback
+-- (which also covers items Pawn hasn't cached yet). Returns (score, source)
+-- where source is "pawn:<scale>", "weights:<SPECKEY>", or nil.
+function AG.Score(link)
+    local db = AutoGearDB
+    if NS.Pawn and NS.Pawn.IsAvailable() then
+        local scale = (db and db.scaleName) or NS.Pawn.SuggestScale(AG.GetSpec())
+        if scale then
+            local v = NS.Pawn.Score(link, scale)
+            if v then return v, "pawn:" .. scale end
+        end
+        -- Pawn present but item uncached (or scale renamed): fall to weights.
+    end
+    local spec = AG.GetSpec()
+    if spec then
+        local stats = AG.GetItemStats(link)
+        if stats then
+            local total = 0
+            for rawStat, rawQty in pairs(stats) do
+                local stat = StatNameForKey(rawStat) or rawStat
+                local w = spec.weights[stat]
+                local qty = tonumber(rawQty)
+                if type(w) == "number" and type(qty) == "number" then
+                    total = total + w * qty
+                end
+            end
+            return total, "weights:" .. spec.key
+        end
+    end
+    return nil, nil
+end
+
+function AG.Say(msg)
+    if AutoGearDB and not AutoGearDB.verbose then return end
+    print("|cff7fd4ffAutoGear|r " .. tostring(msg))
+end
+
+-- In-addon debug log: ring buffer in SavedVariables (survives reloads, and
+-- readable from WTF/Account/<acct>/SavedVariables/AutoGearDB.lua when chat
+-- can't be copied). /ag log views it in game.
+local LOG_CAP = 120
+function AG.Log(msg)
+    if not AutoGearDB then return end
+    local log = AutoGearDB.log
+    if type(log) ~= "table" then log = {} AutoGearDB.log = log end
+    local stamp = (date and date("%H:%M:%S")) or "?"
+    log[#log + 1] = { t = stamp, msg = tostring(msg):sub(1, 220) }
+    while #log > LOG_CAP do table.remove(log, 1) end
+end
+
+-- True when the Pawn addon is installed and will load (or already loaded),
+-- so "not found" is only claimed when Pawn genuinely isn't there.
+function AG.IsPawnLoadable()
+    if C_AddOns and C_AddOns.IsAddOnLoaded then
+        local ok, loaded = pcall(C_AddOns.IsAddOnLoaded, "Pawn")
+        if ok and loaded then return true end
+    end
+    if IsAddOnLoaded and IsAddOnLoaded("Pawn") then return true end
+    return false
+end
+
+function AG.Status()
+    local spec = AG.GetSpec()
+    local pawn = NS.Pawn.IsAvailable() and "ready" or "not loaded"
+    local scale = AutoGearDB and AutoGearDB.scaleName
+    if scale and NS.Pawn.IsAvailable() then
+        scale = NS.Pawn.ScaleLabel(scale) .. " [" .. scale .. "]"
+    end
+    print("|cff7fd4ffAutoGear|r v" .. AG.version .. (AG.isForever and " (Forever 16001)" or ""))
+    print("  Character: " .. tostring(NS.CharacterKey() or "?") .. " (settings saved per character)")
+    print("  Spec: " .. (spec and (spec.className .. " " .. spec.name) or "|cffff8888not set|r  (/ag spec <class> <spec>)"))
+    print("  Pawn: " .. pawn .. "  Scale: " .. tostring(scale or "auto"))
+    print("  Quest rewards: " .. (AutoGearDB and AutoGearDB.autoQuest and "ON" or "OFF") .. "  Auto-equip: " .. (AutoGearDB and AutoGearDB.autoEquip and "ON" or "OFF") .. "  BoE: " .. (AutoGearDB and AutoGearDB.equipBinds and "ON" or "OFF"))
+    print("  Weapon setup: " .. (AutoGearDB and AutoGearDB.lockWeapons == false and "FREE (2H can replace 1H+off-hand)" or "LOCKED") .. "  Skip tools: " .. (AutoGearDB and AutoGearDB.skipTools == false and "OFF" or "ON"))
+end
+
+-- Event routing.
+local frame = CreateFrame("Frame", "AutoGearFrame")
+AG.frame = frame
+frame:RegisterEvent("ADDON_LOADED")
+frame:RegisterEvent("QUEST_COMPLETE")
+frame:RegisterEvent("BAG_UPDATE_DELAYED")
+frame:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
+frame:RegisterEvent("PLAYER_LEVEL_UP")
+frame:RegisterEvent("PLAYER_REGEN_ENABLED")
+frame:RegisterEvent("PLAYER_LOGIN")
+frame:SetScript("OnEvent", function(_, event, ...)
+    if event == "ADDON_LOADED" then
+        local name = ...
+        if name == ADDON then NS.OnAddonLoaded()
+        elseif name == "Pawn" then NS.OnPawnLoaded() end -- Pawn loads after us; re-check then
+    elseif event == "PLAYER_LOGIN" then
+        -- Pawn finishes initializing around login; this is the reliable point
+        -- to adopt its scales even if its ADDON_LOADED came too early.
+        NS.InitSettingsDB() -- rerun now that the character name is certain
+        NS.OnPawnLoaded()
+        if NS.Minimap and NS.Minimap.Init then pcall(NS.Minimap.Init) end
+    elseif event == "QUEST_COMPLETE" then
+        NS.OnQuestComplete(true)
+    elseif event == "BAG_UPDATE_DELAYED" or event == "PLAYER_EQUIPMENT_CHANGED" or event == "PLAYER_LEVEL_UP" or event == "PLAYER_REGEN_ENABLED" then
+        NS.OnBagsChanged(event)
+        if event == "PLAYER_REGEN_ENABLED" then
+            NS.OnQuestComplete() -- retries only while the reward panel is open
+        end
+    end
+end)
+
+function NS.OnAddonLoaded()
+    NS.InitSettingsDB()
+    AutoGearDB = ApplyDefaults(AutoGearDB or {})
+    -- Default the target spec to the player's own class on first run so
+    -- scoring has a fallback even before "/ag spec" is used.
+    if not AutoGearDB.specKey and UnitClass then
+        local _, token = UnitClass("player")
+        if token then
+            for _, s in ipairs(NS.SPECS) do
+                if s.class == token then
+                    AutoGearDB.specKey = s.key
+                    break
+                end
+            end
+        end
+    end
+    if NS.Pawn and NS.Pawn.IsAvailable() and not AutoGearDB.scalePinned then
+        local suggested = NS.Pawn.SuggestScale(AG.GetSpec())
+        if suggested then AutoGearDB.scaleName = suggested end
+    end
+    if NS.UI and NS.UI.Init then
+        local ok, err = pcall(NS.UI.Init)
+        if not ok then AG.Log("UI init error: " .. tostring(err)) end
+    end
+    if NS.Minimap and NS.Minimap.Init then
+        local ok, err = pcall(NS.Minimap.Init)
+        if not ok then AG.Log("minimap init error: " .. tostring(err)) end
+    end
+    -- AutoGear (letter A) loads before Pawn, so Pawn is usually not ready yet
+    -- here even when installed. Only claim "not found" when it isn't coming.
+    if NS.Pawn and NS.Pawn.IsAvailable() then
+        AG.Say("loaded. Pawn connected. Type /ag for help.")
+    elseif AG.IsPawnLoadable() then
+        AG.Say("loaded. Pawn detected, waiting for it to finish loading.")
+    else
+        AG.Say("loaded. Pawn not found — using built-in weights. Type /ag for help.")
+    end
+    AG.Log("addon loaded; pawn=" .. (NS.Pawn and NS.Pawn.IsAvailable() and "ready" or (AG.IsPawnLoadable() and "loading" or "absent")))
+end
+
+-- Runs when Pawn finishes loading (after us) and again at PLAYER_LOGIN.
+-- Adopts the spec-matched scale unless the user pinned one.
+local pawnAnnounced = false
+function NS.OnPawnLoaded()
+    if not (NS.Pawn and AutoGearDB) or not NS.Pawn.IsAvailable() then return end
+    if not AutoGearDB.scalePinned then
+        local suggested = NS.Pawn.SuggestScale(AG.GetSpec())
+        if suggested then AutoGearDB.scaleName = suggested end
+    end
+    if NS.UI and NS.UI.Refresh then NS.UI.Refresh() end
+    if not pawnAnnounced then
+        pawnAnnounced = true
+        local label = AutoGearDB.scaleName and NS.Pawn.ScaleLabel(AutoGearDB.scaleName)
+        AG.Say("Pawn connected" .. (label and (": " .. label) or "."))
+        AG.Log("pawn connected; scale=" .. tostring(AutoGearDB.scaleName))
+    end
+end
+
+-- Slash commands: /autogear, /ag.
+local function Help()
+    print("|cff7fd4ffAutoGear|r commands:")
+    print("  /ag status — show spec, Pawn scale, toggles")
+    print("  /ag spec <class> <spec> — e.g. /ag spec mage frost, /ag spec pal ret")
+    print("  /ag scale <name|auto|list> — pin a Pawn scale, or follow the spec")
+    print("  /ag quest on|off — auto-pick best quest reward")
+    print("  /ag equip on|off — auto-equip best bag upgrades")
+    print("  /ag binds on|off — also auto-equip bind-on-equip (default off)")
+    print("  /ag weapons lock|free — keep 1H+off-hand vs 2H setup (default lock)")
+    print("  /ag tools on|off — never auto-equip skinning/fishing/etc. tools (default on)")
+    print("  /ag minimap on|off — show the minimap button (default on)")
+    print("  /ag pawn — diagnose Pawn detection step by step")
+    print("  /ag log [n|clear] — show the last n internal log lines (default 15)")
+    print("  /ag test — score quest choices / bags with the current setup")
+    print("  Settings are saved per character (new same-class characters copy the toggles).")
+end
+
+SLASH_AUTOGEAR1, SLASH_AUTOGEAR2 = "/autogear", "/ag"
+SlashCmdList["AUTOGEAR"] = function(raw)
+    raw = (raw or ""):match("^%s*(.-)%s*$")
+    local cmd, rest = raw:match("^(%S+)%s*(.-)$")
+    cmd = (cmd or ""):lower()
+    if cmd == "" or cmd == "help" then Help()
+    elseif cmd == "status" then AG.Status()
+    elseif cmd == "spec" then
+        local spec = NS.FindSpec(rest)
+        if spec then
+            AG.SetSpec(spec)
+            local label = AutoGearDB.scaleName and NS.Pawn.ScaleLabel(AutoGearDB.scaleName)
+            AutoGear.Say("Gearing for " .. spec.className .. " " .. spec.name .. (label and (" (scale: " .. label .. ")") or "") .. ".")
+        else
+            AG.Say("Unknown or ambiguous spec '" .. rest .. "'. Try /ag spec mage frost or /ag spec pal ret.")
+        end
+    elseif cmd == "scale" then
+        local arg = (rest or ""):match("^%s*(.-)%s*$")
+        if arg == "" or arg:lower() == "auto" then
+            AutoGearDB.scalePinned = false
+            local s = NS.Pawn.SuggestScale(AG.GetSpec())
+            AutoGearDB.scaleName = s
+            if NS.UI and NS.UI.Refresh then NS.UI.Refresh() end
+            AG.Say("Scale set to auto" .. (s and (": " .. NS.Pawn.ScaleLabel(s)) or "."))
+        elseif arg:lower() == "list" then
+            local scales = NS.Pawn.GetVisibleScales()
+            if #scales == 0 then
+                AG.Say("No Pawn scales visible" .. (NS.Pawn.IsAvailable() and "." or " (Pawn not loaded)."))
+            else
+                local labels = {}
+                for _, name in ipairs(scales) do labels[#labels + 1] = NS.Pawn.ScaleLabel(name) end
+                AG.Say("Visible Pawn scales: " .. table.concat(labels, ", "))
+            end
+        elseif not NS.Pawn.IsAvailable() then
+            AutoGearDB.scaleName = arg
+            AutoGearDB.scalePinned = true
+            AG.Say("Pawn not loaded; pinned '" .. arg .. "' to use once it appears.")
+        else
+            local name = NS.Pawn.FindScale(arg)
+            if not name then
+                AG.Say("Unknown or ambiguous Pawn scale '" .. arg .. "'.")
+                local scales = NS.Pawn.GetVisibleScales()
+                if #scales > 0 then
+                    local labels = {}
+                    for _, n in ipairs(scales) do labels[#labels + 1] = NS.Pawn.ScaleLabel(n) end
+                    AG.Say("Visible: " .. table.concat(labels, ", "))
+                end
+            else
+                AutoGearDB.scaleName = name
+                AutoGearDB.scalePinned = true
+                if NS.UI and NS.UI.Refresh then NS.UI.Refresh() end
+                AG.Say("Pinned Pawn scale: " .. NS.Pawn.ScaleLabel(name))
+            end
+        end
+    elseif cmd == "quest" then
+        AutoGearDB.autoQuest = not (rest:lower() == "off")
+        AG.Say("Quest reward picker " .. (AutoGearDB.autoQuest and "ON." or "OFF."))
+    elseif cmd == "equip" then
+        AutoGearDB.autoEquip = not (rest:lower() == "off")
+        AG.Say("Auto-equip " .. (AutoGearDB.autoEquip and "ON." or "OFF."))
+        if AutoGearDB.autoEquip and NS.OnBagsChanged then NS.OnBagsChanged("EQUIP_ON") end
+    elseif cmd == "binds" then
+        AutoGearDB.equipBinds = not (rest:lower() == "off")
+        AG.Say("Bind-on-equip auto-equip " .. (AutoGearDB.equipBinds and "ON." or "OFF."))
+        if AutoGearDB.equipBinds and NS.OnBagsChanged then NS.OnBagsChanged("BINDS_ON") end
+    elseif cmd == "weapons" then
+        local a = rest:lower()
+        AutoGearDB.lockWeapons = not (a == "off" or a == "free")
+        AG.Say("Weapon setup " .. (AutoGearDB.lockWeapons and "LOCKED (2H and 1H+off-hand never swap)." or "FREE (best score wins)."))
+    elseif cmd == "tools" then
+        AutoGearDB.skipTools = not (rest:lower() == "off")
+        AG.Say("Profession-tool skip " .. (AutoGearDB.skipTools and "ON." or "OFF."))
+    elseif cmd == "minimap" then
+        AutoGearDB.minimapShown = not (rest:lower() == "off")
+        if NS.Minimap then NS.Minimap.Refresh() end
+        AG.Say("Minimap button " .. (AutoGearDB.minimapShown and "shown." or "hidden."))
+    elseif cmd == "pawn" then
+        for _, line in ipairs(NS.Pawn.Diagnose()) do AG.Say(line) end
+    elseif cmd == "log" then
+        local arg = (rest or ""):match("^%s*(.-)%s*$"):lower()
+        if arg == "clear" then
+            AutoGearDB.log = {}
+            AG.Say("Log cleared.")
+        else
+            local log = (AutoGearDB and AutoGearDB.log) or {}
+            local n = tonumber(arg) or 15
+            if #log == 0 then
+                AG.Say("Log is empty.")
+            else
+                for i = math.max(1, #log - n + 1), #log do
+                    print("|cff9fbfffAutoGearLog|r " .. log[i].t .. " " .. log[i].msg)
+                end
+            end
+        end
+    elseif cmd == "test" then
+        NS.Test()
+    else
+        Help()
+    end
+end

@@ -1,0 +1,19 @@
+# WoW addon build artifacts
+*.bak
+*.tmp
+*.log
+
+# IDE/editor files
+.vscode/
+.idea/
+*.swp
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Backup files
+*.rar
+*.zip
+*.7z

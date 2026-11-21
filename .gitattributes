@@ -1,0 +1,17 @@
+# Auto-detect text files, normalize line endings on commit
+* text=auto
+
+# WoW addon sources are text
+*.lua text
+*.toc text
+*.xml text
+*.md text
+*.txt text
+
+# WoW textures and binaries
+*.blp binary
+*.tga binary
+*.mp3 binary
+*.ogg binary
+*.m2 binary
+*.wmo binary

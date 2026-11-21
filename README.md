@@ -1,0 +1,144 @@
+# AutoGear (WoW Forever 1.60.1 / Interface 16001)
+
+Automatically gears your character for the spec **you** choose:
+
+- **Quest rewards** — when a quest offers a choice, AutoGear scores every
+  option and takes the best one for your spec.
+- **Bag upgrades** — after loot, AutoGear scans your bags and equips the
+  single biggest upgrade (then converges on the rest via follow-up scans).
+- **Pawn integration** — Pawn scores are the source of truth whenever Pawn
+  is loaded. Without Pawn, built-in per-spec weights score `GetItemStats()`.
+
+## Requirements
+
+- WoW Forever client `1.60.1.x` (`_forever_`, Interface `16001`).
+- Optional but recommended: [Pawn](https://www.curseforge.com/wow/addons/pawn)
+  `2.14+` (Forever file, also Interface `16001`).
+
+## Install
+
+Copy this folder to:
+
+```text
+World of Warcraft/_forever_/Interface/AddOns/AutoGear
+```
+
+Enable it on the character-select AddOns list, then `/reload` in game.
+Use [BugSack + BugGrabber](https://www.curseforge.com/wow/addons/bugsack)
+to catch errors, and check `_forever_/WTF` for the `AutoGearDB` saved
+variable after a `/reload` (logout saves it to disk).
+
+## Usage
+
+| Command | What it does |
+|---|---|
+| `/ag status` | Character, spec, Pawn scale, toggles |
+| `/ag spec <class> <spec>` | e.g. `/ag spec mage frost`, `/ag spec pal ret` — all 9 classes × 3 specs |
+| `/ag scale list` | Visible Pawn scales (localized names) |
+| `/ag scale <name>` / `/ag scale auto` | Pin a Pawn scale (localized or internal name) or follow the spec |
+| `/ag quest on\|off` | Auto-pick best quest reward (default ON) |
+| `/ag equip on\|off` | Auto-equip bag upgrades (default ON) |
+| `/ag binds on\|off` | Also auto-equip bind-on-equip (default OFF) |
+| `/ag weapons lock\|free` | Keep 1H+shield vs 2H setup (default lock) |
+| `/ag tools on\|off` | Never auto-equip skinning/fishing/etc. tools (default ON) |
+| `/ag minimap on\|off` | Show the minimap button (default ON) |
+| `/ag pawn` | Diagnose Pawn detection step by step |
+| `/ag log [n\|clear]` | Show the last n internal log lines (default 15) |
+| `/ag test` | Score open quest choices / bags with the current setup |
+
+## Per-character settings
+
+Every setting is stored per character (`Name - Realm`): spec, Pawn scale,
+every toggle, the minimap position, and that character's log. Switching
+characters no longer changes what the previous one had configured.
+
+The first time a character is seen, its shared toggles (quest/equip/BoE/
+weapons/tools/minimap/chat) are copied from another character of the same
+class if one exists; the spec and scale are matched fresh for the new
+character. A one-time migration moves the old flat settings to the
+character that is logged in when version 1.1.0 first runs.
+
+The saved file now looks like:
+
+```lua
+AutoGearDB = {
+  schema = 2,
+  activeKey = "Name - Realm",
+  chars = {
+    ["Name - Realm"] = { class = "HUNTER", specKey = "HUNTER_BM", ... },
+  },
+}
+```
+
+## Debugging
+
+- The addon keeps its own log (quest picks, equip attempts, Pawn state) in
+  each character's `log`, capped at 120 lines. View it with `/ag log`; to
+  copy it, open
+  `World of Warcraft/_forever_/WTF/Account/<account>/SavedVariables/AutoGear.lua`
+  after a logout or `/reload` (SavedVariables only flush to disk then).
+- `/ag test` prints the bag scan breakdown: how many items were seen,
+  equippable, scored, skipped as bind-on-equip, blocked by level/proficiency/
+  slot, unscored, and whether an upgrade was found. The same summary is
+  written to `/ag log` at most twice a minute when a scan finds nothing.
+- The reward picker only runs while the turn-in reward panel is open. Progress
+  kills and loot do not trigger it: the quest APIs keep returning the last
+  accepted quest, so checking the choice count alone was not enough.
+- A quest reward that can't be taken (bags full, lag) is retried every ~1.2 s
+  while the dialog stays open, and again on later events, but at most 3 times
+  per quest — then it stops and says why.
+- Equipping prefers slot-targeted APIs and falls back to using the bag item
+  directly (the same call BagBrother/Scrap use). Finger/trinket upgrades must
+  beat both slots when only the fallback exists.
+- If the client silently refuses an equip (unique-equipped second ring,
+  proficiency, level), only that item link is backed off for 5 minutes; other
+  upgrades keep being evaluated. A successful equip removes the link from the
+  bags, so it is never re-picked.
+
+The addon compartment button, the minimap button (left-click), or `/ag`
+opens the options panel, which is also listed under Interface > AddOns.
+Right-click the minimap button to run `/ag test`; drag it to reposition.
+
+## How it picks
+
+1. Pawn ready + scale chosen (pinned or auto-matched from your spec) →
+   `PawnGetItemData` + `PawnGetSingleValueFromItem`. Auto-matching reads the
+   scale's ClassID/SpecID metadata, so a Retribution paladin gets Pawn's
+   Retribution scale, not the first class scale.
+2. Otherwise → built-in weights for your spec (`Specs.lua`) over
+   `GetItemStats()`. Armor is read from `RESISTANCE0_NAME`; spell damage,
+   healing, mp5/hp5, and per-school damage use the client's current constant
+   names (normalized, so spelling drift doesn't zero a stat).
+3. Rewards/items the player cannot use — wrong armor or weapon proficiency,
+   level too high, unusable quest choice — are skipped before scoring.
+4. Quest: highest positive score wins via `GetQuestReward(index)`. If every
+   choice is unscored (e.g. items not cached yet), the choice is left to you.
+5. Bags: highest gain over worn wins; 2H is compared against main+offhand
+   combined; fingers/trinkets against the weaker slot; never in combat
+   (`InCombatLockdown`), one equip per scan, bind-on-equip skipped unless
+   `/ag binds on`.
+6. Weapon setup stays put by default: a 2H never replaces your weapon+shield
+   (or vice versa) unless `/ag weapons free`.
+7. Profession tools (skinning knife, mining pick, fishing poles, …) are never
+   auto-equipped unless `/ag tools off`.
+
+## Limitations
+
+- Built-in weights score item stats only. Weapon DPS is not exposed by
+  `GetItemStats`, so without Pawn a weapon with no stats can score 0 and be
+  ignored. With Pawn loaded, weapon DPS is included in the score.
+- `INVTYPE_WEAPON` one-handers are only considered for the main hand. A
+  dual-wield off-hand upgrade is not auto-equipped unless the item is
+  off-hand-only (`INVTYPE_WEAPONOFFHAND`).
+
+## Files
+
+- `AutoGear.toc` — Interface 16001 manifest.
+- `Specs.lua` — 27 class/spec entries + fallback weights.
+- `PawnBridge.lua` — safe Pawn calls (never errors when Pawn is absent).
+- `Core.lua` — DB, scoring, events, slash commands.
+- `Quest.lua` — `QUEST_COMPLETE` reward picker.
+- `Equip.lua` — `BAG_UPDATE_DELAYED` upgrade scanner.
+- `UI.lua` — options panel + compartment entry.
+- `Minimap.lua` — minimap button (options/test/drag).
+- `Media/AutoGearIcon.tga` — addon + minimap icon.
