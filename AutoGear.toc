@@ -2,7 +2,7 @@
 ## Interface-Camelot: 16001
 ## Title: AutoGear
 ## Notes: Auto-picks the best quest reward and auto-equips the best bag upgrades for your chosen spec. Uses Pawn scores when available, built-in weights otherwise.
-## Version: 1.1.0
+## Version: 1.1.1
 ## Author: Chris Bunting
 ## SavedVariables: AutoGearDB
 ## OptionalDeps: Pawn

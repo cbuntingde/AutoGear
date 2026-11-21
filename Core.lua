@@ -4,7 +4,7 @@ local ADDON, NS = ...
 
 AutoGear = AutoGear or {}
 local AG = AutoGear
-AG.version = "1.1.0"
+AG.version = "1.1.1"
 
 -- Forever detection: Interface 16001 (WOW_PROJECT_CAMELOT when defined,
 -- else build number check, mirroring Pawn's VgerCore approach).
@@ -16,11 +16,27 @@ AG.isForever = (WOW_PROJECT_ID ~= nil and WOW_PROJECT_CAMELOT ~= nil and WOW_PRO
 local C_Item = C_Item
 local C_Container = C_Container
 
+-- Forever returns the classic multi-value list, but the 12.x API docs allow a
+-- single ItemInfo table as well. Normalize both so positional reads (min level,
+-- equip location, bind type) keep working if the shape changes.
+local INFO_FIELDS = {
+    "itemName", "itemLink", "itemQuality", "itemLevel", "itemMinLevel",
+    "itemType", "itemSubType", "itemStackCount", "itemEquipLoc", "itemTexture",
+    "sellPrice", "classID", "subclassID", "bindType", "expansionID", "setID",
+    "isCraftingReagent", "itemDescription",
+}
+
 function AG.GetItemInfo(link)
-    if C_Item and C_Item.GetItemInfo then
-        return C_Item.GetItemInfo(link)
+    local fn = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    if not fn then return nil end
+    local values = { fn(link) }
+    if #values == 1 and type(values[1]) == "table" then
+        local info = values[1]
+        local out = {}
+        for i, key in ipairs(INFO_FIELDS) do out[i] = info[key] end
+        return unpack(out, 1, #INFO_FIELDS)
     end
-    return GetItemInfo(link)
+    return unpack(values)
 end
 
 function AG.GetItemInfoInstant(link)
@@ -30,9 +46,10 @@ function AG.GetItemInfoInstant(link)
     return nil
 end
 
--- Equippability/usability live in C_Item on current clients; the old global
--- wrappers are gone. Testing only the global skipped every bag item silently.
--- Item IDs are what Blizzard's own UI passes.
+-- Equippability lives in C_Item on current clients; the old global wrappers
+-- are gone. Testing only the global skipped every bag item silently. Item IDs
+-- are what Blizzard's own UI passes. IsUsableItem is deliberately not used as
+-- an equipment gate: on Forever it reports false for ordinary gear.
 function AG.IsEquippable(link)
     local fn = (C_Item and C_Item.IsEquippableItem) or IsEquippableItem
     if not fn then return true end
@@ -43,39 +60,29 @@ function AG.IsEquippable(link)
     return result
 end
 
-function AG.IsUsable(link)
-    local fn = (C_Item and C_Item.IsUsableItem) or IsUsableItem
-    if not fn then return true end
-    local id = AG.GetItemInfoInstant(link)
-    local ok, usable = pcall(fn, id or link)
-    if not ok then ok, usable = pcall(fn, link) end
-    if not ok or usable == nil then return true end
-    return usable
+-- Right-click-equip a bag item by location: the proven path (BagBrother and
+-- Scrap equip through it). Returns true when the client accepted the call.
+function AG.UseBagItem(bag, invSlot)
+    if not (bag and invSlot) or InCombatLockdown() then return false end
+    if C_Container and C_Container.UseContainerItem then
+        return pcall(C_Container.UseContainerItem, bag, invSlot)
+    elseif UseContainerItem then
+        return pcall(UseContainerItem, bag, invSlot)
+    end
+    return false
 end
 
--- Name-based equipping is unproven on Forever (no shipped addon calls it);
--- the bag-item "use" call below is proven (BagBrother, Scrap right-click-equip
--- through it). First working method wins; the return tells which one ran.
+-- Equip paths, most specific first. EquipItemByName targets an exact slot but
+-- is unproven on Forever, so a raised error falls through to the bag use path
+-- instead of aborting the scan. RunScan verifies the outcome afterwards.
 function AG.EquipAction(action)
     if InCombatLockdown() then return false end
     if C_Item and C_Item.EquipItemByName then
-        C_Item.EquipItemByName(action.link, action.slot)
-        return "name"
+        if pcall(C_Item.EquipItemByName, action.link, action.slot) then return "name" end
     elseif EquipItemByName then
-        EquipItemByName(action.link, action.slot)
-        return "name"
-    else
-        local bag, invSlot = action.bag, action.invSlot
-        if bag and invSlot then
-            if C_Container and C_Container.UseContainerItem then
-                C_Container.UseContainerItem(bag, invSlot)
-                return "use"
-            elseif UseContainerItem then
-                UseContainerItem(bag, invSlot)
-                return "use"
-            end
-        end
+        if pcall(EquipItemByName, action.link, action.slot) then return "name" end
     end
+    if AG.UseBagItem(action.bag, action.invSlot) then return "use" end
     return false
 end
 

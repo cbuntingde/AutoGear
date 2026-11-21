@@ -5,9 +5,10 @@ local function Now()
     return (GetTime and GetTime()) or 0
 end
 
--- Score every usable reward choice. Unusable choices (wrong armor/weapon
--- proficiency, level requirement) are skipped. Returns (bestIndex, scores, n)
--- or (nil, nil, n, reason).
+-- Score every reward choice. The client's Usable flag is ignored: on Forever
+-- it is false for ordinary gear, which made the picker skip every reward.
+-- Non-gear choices simply score nothing and are never picked. Returns
+-- (bestIndex, scores, n) or (nil, nil, n, reason).
 local function ScoreChoices()
     if not (GetNumQuestChoices and GetQuestItemLink) then return nil, nil, 0, "no quest API" end
     local n = GetNumQuestChoices()
@@ -15,15 +16,11 @@ local function ScoreChoices()
     local best, bestScore, scores, unscored = nil, nil, {}, 0
     for i = 1, n do
         local link = GetQuestItemLink("choice", i)
-        local usable = true
-        if GetQuestItemInfo then
-            local ok, _, _, _, _, isUsable, itemID = pcall(GetQuestItemInfo, "choice", i)
-            if ok then
-                if isUsable == false then usable = false end
-                if not link and type(itemID) == "number" then link = "item:" .. itemID end
-            end
+        if not link and GetQuestItemInfo then
+            local ok, _, _, _, _, _, itemID = pcall(GetQuestItemInfo, "choice", i)
+            if ok and type(itemID) == "number" then link = "item:" .. itemID end
         end
-        if usable and link then
+        if link then
             local score, source = AutoGear.Score(link)
             scores[i] = { link = link, score = score, source = source }
             if score and score > 0 then
@@ -34,7 +31,7 @@ local function ScoreChoices()
         end
     end
     if not best then
-        return nil, scores, n, (unscored > 0 and "unscored" or "unusable")
+        return nil, scores, n, (unscored > 0 and "unscored" or "no item link")
     end
     return best, scores, n
 end
@@ -90,7 +87,7 @@ function NS.OnQuestComplete(fromEvent)
     local best, scores, n, reason = ScoreChoices()
     if not best then
         AutoGear.Log("quest: no pick (" .. tostring(reason) .. ")")
-        return -- single reward, all unusable, or nothing scorable
+        return -- single reward, no item link, or nothing scorable
     end
     local entry = scores[best]
     local now = Now()
@@ -127,7 +124,7 @@ function NS.TestQuest()
         if e then
             AutoGear.Say(string.format("  [%d]%s %s (%.1f)", i, i == best and " BEST" or "", e.link, e.score or -1))
         else
-            AutoGear.Say(string.format("  [%d] (unusable or unscored)", i))
+            AutoGear.Say(string.format("  [%d] (no item link or unscored)", i))
         end
     end
 end

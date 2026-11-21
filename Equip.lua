@@ -103,17 +103,17 @@ local function ResetReport()
     for k in pairs(report) do report[k] = nil end
     report.items, report.equippable, report.scored = 0, 0, 0
     report.boe, report.failed, report.tools = 0, 0, 0
-    report.level, report.unusable, report.slot, report.unscored = 0, 0, 0, 0
+    report.level, report.slot, report.unscored = 0, 0, 0
     report.notEquip = 0
     report.upgrades = 0
 end
 
 function NS.ScanSummary()
     return string.format(
-        "items=%d equippable=%d notEquip=%d scored=%d boe=%d failed=%d tool=%d level=%d unusable=%d slot=%d unscored=%d upgrades=%d",
+        "items=%d equippable=%d notEquip=%d scored=%d boe=%d failed=%d tool=%d level=%d slot=%d unscored=%d upgrades=%d",
         report.items or 0, report.equippable or 0, report.notEquip or 0, report.scored or 0,
         report.boe or 0, report.failed or 0, report.tools or 0, report.level or 0,
-        report.unusable or 0, report.slot or 0, report.unscored or 0, report.upgrades or 0)
+        report.slot or 0, report.unscored or 0, report.upgrades or 0)
 end
 
 -- The client can silently refuse an equip (unique-equipped second ring, wrong
@@ -170,7 +170,6 @@ local function FindBestUpgrade()
         if IsFailed(link) then report.failed = report.failed + 1 return end
         if SkipTools() and IsProfessionTool(link) then report.tools = report.tools + 1 return end
         if not MeetsLevel(link) then report.level = report.level + 1 return end
-        if not AutoGear.IsUsable(link) then report.unusable = report.unusable + 1 return end
         local invType = InvTypeOf(link)
         local slots = InvSlots(invType)
         if not slots then report.slot = report.slot + 1 return end
@@ -260,14 +259,25 @@ local function RunScan()
     end
     AutoGear.Say("Equipping upgrade: " .. action.link .. " (+" .. string.format("%.1f", action.gain) .. ", " .. action.note .. ").")
     if C_Timer and C_Timer.After then
-        local link = action.link
+        local link, bag, invSlot, how = action.link, action.bag, action.invSlot, how
+        local function Refused()
+            MarkFailed(link)
+            AutoGear.Log("equip refused by client: " .. link)
+            NS.OnBagsChanged("EQUIP_REFUSED")
+        end
         C_Timer.After(0.8, function()
             if not (AutoGearDB and AutoGearDB.autoEquip) then return end
-            if AutoGear.BagHasLink(link) then
-                MarkFailed(link)
-                AutoGear.Log("equip refused by client: " .. link)
-                NS.OnBagsChanged("EQUIP_REFUSED")
+            if not AutoGear.BagHasLink(link) then return end
+            -- The name path can no-op without raising; try the proven bag use
+            -- once before treating the equip as refused.
+            if how == "name" and AutoGear.UseBagItem(bag, invSlot) then
+                AutoGear.Log("equip: name path left " .. link .. " in bags; tried use fallback")
+                C_Timer.After(0.8, function()
+                    if (AutoGearDB and AutoGearDB.autoEquip) and AutoGear.BagHasLink(link) then Refused() end
+                end)
+                return
             end
+            Refused()
         end)
     end
 end

@@ -109,8 +109,10 @@ Right-click the minimap button to run `/ag test`; drag it to reposition.
    `GetItemStats()`. Armor is read from `RESISTANCE0_NAME`; spell damage,
    healing, mp5/hp5, and per-school damage use the client's current constant
    names (normalized, so spelling drift doesn't zero a stat).
-3. Rewards/items the player cannot use — wrong armor or weapon proficiency,
-   level too high, unusable quest choice — are skipped before scoring.
+3. Rewards/items that are not equipment (bags, tokens, "no item link" choices)
+   simply score nothing and are never picked. Gear is gated on equippability
+   and level, not on the client's "Usable" flag (which is false for ordinary
+   gear on Forever).
 4. Quest: highest positive score wins via `GetQuestReward(index)`. If every
    choice is unscored (e.g. items not cached yet), the choice is left to you.
 5. Bags: highest gain over worn wins; 2H is compared against main+offhand
