@@ -21,12 +21,23 @@ local function ScoreChoices()
             if ok and type(itemID) == "number" then link = "item:" .. itemID end
         end
         if link then
-            local score, source = AutoGear.Score(link)
-            scores[i] = { link = link, score = score, source = source }
-            if score and score > 0 then
-                if not bestScore or score > bestScore then best, bestScore = i, score end
-            else
+            if not AutoGear.CanUseArmor(link) then
+                -- Only the class's current top armor tier is scored (leather
+                -- for a hunter until mail is trained, plate for a paladin
+                -- once trained); lighter tiers are never upgrades.
                 unscored = unscored + 1
+            elseif AutoGear.InvTypeOf(link) == "INVTYPE_SHIELD" and not AutoGear.CanUseShieldSetup() then
+                -- Same shield rule as auto-equip: no shield for classes
+                -- without proficiency, and none to start a sword-and-board.
+                unscored = unscored + 1
+            else
+                local score, source = AutoGear.Score(link)
+                scores[i] = { link = link, score = score, source = source }
+                if score and score > 0 then
+                    if not bestScore or score > bestScore then best, bestScore = i, score end
+                else
+                    unscored = unscored + 1
+                end
             end
         end
     end

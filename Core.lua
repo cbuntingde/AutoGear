@@ -4,7 +4,7 @@ local ADDON, NS = ...
 
 AutoGear = AutoGear or {}
 local AG = AutoGear
-AG.version = "1.1.1"
+AG.version = "1.1.3"
 
 -- Forever detection: Interface 16001 (WOW_PROJECT_CAMELOT when defined,
 -- else build number check, mirroring Pawn's VgerCore approach).
@@ -46,6 +46,34 @@ function AG.GetItemInfoInstant(link)
     return nil
 end
 
+-- Equip location string (INVTYPE_*) from the instant cache, falling back to
+-- the full GetItemInfo shape.
+function AG.InvTypeOf(link)
+    if not link then return nil end
+    local _, _, _, invType = AG.GetItemInfoInstant(link)
+    if invType and invType ~= "" then return invType end
+    local _, _, _, _, _, _, _, _, itemEquipLoc = AG.GetItemInfo(link)
+    if itemEquipLoc and itemEquipLoc ~= "" then return itemEquipLoc end
+    return nil
+end
+
+-- Shield policy shared by auto-equip and the quest picker:
+--  * only classes with vanilla shield proficiency may use one at all
+--    (IsEquippableItem cannot be trusted for this on Forever);
+--  * a shield only replaces a shield already worn next to a one-hand weapon,
+--    so dual-wield and 2H setups are never converted to sword-and-board.
+local SHIELD_CLASSES = { WARRIOR = true, PALADIN = true, SHAMAN = true }
+function AG.CanUseShieldSetup()
+    if type(UnitClass) ~= "function" then return false end
+    local _, class = UnitClass("player")
+    if not (class and SHIELD_CLASSES[class]) then return false end
+    local main, off = GetInventoryItemLink("player", 16), GetInventoryItemLink("player", 17)
+    if not (main and off) then return false end
+    local mainType = AG.InvTypeOf(main)
+    return (mainType == "INVTYPE_WEAPON" or mainType == "INVTYPE_WEAPONMAINHAND")
+        and AG.InvTypeOf(off) == "INVTYPE_SHIELD"
+end
+
 -- Equippability lives in C_Item on current clients; the old global wrappers
 -- are gone. Testing only the global skipped every bag item silently. Item IDs
 -- are what Blizzard's own UI passes. IsUsableItem is deliberately not used as
@@ -58,6 +86,77 @@ function AG.IsEquippable(link)
     if not ok then ok, result = pcall(fn, link) end
     if not ok or result == nil then return true end
     return result
+end
+
+-- Item class and subclass (LE_ITEM_CLASS_*, LE_ITEM_ARMOR_*) from the instant
+-- cache, falling back to the full GetItemInfo shape when it is not populated.
+function AG.ItemClassOf(link)
+    if not link then return nil, nil end
+    local ok, _, _, _, _, _, classID, subclassID = pcall(AG.GetItemInfoInstant, link)
+    if ok and type(classID) == "number" then return classID, subclassID end
+    local _, _, _, _, _, _, _, _, _, _, _, classID2, subclassID2 = AG.GetItemInfo(link)
+    if type(classID2) == "number" then return classID2, subclassID2 end
+    return nil, nil
+end
+
+-- Armor gate. IsEquippableItem passes armor a class was never trained for on
+-- Forever, and every class may still wear the lighter tiers. AutoGear only
+-- equips the heaviest type the character can currently wear: plate for
+-- warriors/paladins at 40, mail for hunters/shamans at 40, leather for
+-- druids/rogues, cloth for priests/mages/warlocks. Lighter tiers are not
+-- upgrades once the heavier one is available — Forever's 5% primary-stat
+-- bonus only applies when the whole set matches the class's armor type.
+-- The spellbook knows exactly which passives this character has trained
+-- (mail and plate still come from the trainer at 40 on Forever); the
+-- class/level table mirrors those trainer requirements when it cannot answer.
+local ARMOR_SKILL = { [1] = "Cloth", [2] = "Leather", [3] = "Mail", [4] = "Plate Mail" }
+local ARMOR_LEVEL = {
+    [2] = { DRUID = 1, HUNTER = 1, PALADIN = 1, ROGUE = 1, SHAMAN = 1, WARRIOR = 1 },
+    [3] = { HUNTER = 40, PALADIN = 1, SHAMAN = 40, WARRIOR = 1 },
+    [4] = { PALADIN = 40, WARRIOR = 40 },
+}
+
+local function SpellbookKnows(name)
+    local find = C_SpellBook and C_SpellBook.FindSpellBookSlotForSpell
+    if type(find) ~= "function" then return nil end
+    local ok, slot = pcall(find, name)
+    if not ok then return nil end
+    return slot ~= nil and slot ~= 0
+end
+
+-- Highest armor subclass this character may wear right now. "Cloth" is the
+-- canary for readable proficiency passives; when they are visible they are
+-- authoritative (a missing passive means "not trained yet"), and the
+-- class/level table is only the fallback.
+local function BestArmorSubclass(class, level)
+    local best = 1
+    if SpellbookKnows("Cloth") == true then
+        for subclass = 2, 4 do
+            if SpellbookKnows(ARMOR_SKILL[subclass]) == true then best = subclass end
+        end
+        return best
+    end
+    for subclass = 2, 4 do
+        local needed = ARMOR_LEVEL[subclass] and ARMOR_LEVEL[subclass][class]
+        if needed and level >= needed then best = subclass end
+    end
+    return best
+end
+
+function AG.CanUseArmor(link)
+    local classID, subclassID = AG.ItemClassOf(link)
+    if classID ~= 4 then return true end -- not armor: other gates decide
+    if type(subclassID) ~= "number" or subclassID < 1 or subclassID > 4 then
+        return true -- misc armor, shields, relics: not tiered
+    end
+    -- Cloaks are itemized as cloth but have no heavier counterpart.
+    if AG.InvTypeOf(link) == "INVTYPE_CLOAK" then return true end
+    if type(UnitClass) ~= "function" then return true end
+    local _, class = UnitClass("player")
+    if not class then return true end
+    local level = (type(UnitLevel) == "function" and UnitLevel("player")) or 0
+    if type(level) ~= "number" or level <= 0 then return true end
+    return subclassID == BestArmorSubclass(class, level)
 end
 
 -- Right-click-equip a bag item by location: the proven path (BagBrother and
@@ -133,12 +232,7 @@ local SETTING_KEYS = {
     "verbose", "lockWeapons", "skipTools", "minimapShown", "minimapAngle", "log",
 }
 
-function NS.CharacterKey()
-    local name = UnitName and UnitName("player")
-    local realm = GetRealmName and GetRealmName()
-    if type(name) ~= "string" or type(realm) ~= "string" then return nil end
-    return name .. " - " .. realm
-end
+local DB_SCHEMA = 3
 
 local function IsRootKey(key)
     return key == "chars" or key == "schema" or key == "activeKey"
@@ -147,58 +241,194 @@ end
 local function CopySharedSettings(from, to)
     for _, key in ipairs(SETTING_KEYS) do
         if key ~= "specKey" and key ~= "scaleName" and key ~= "scalePinned" and key ~= "log" then
-            to[key] = from[key]
+            if to[key] == nil and from[key] ~= nil then to[key] = from[key] end
         end
     end
 end
 
+-- Forever characters are "Name Surname" and names are regionally unique.
+-- UnitName() only returns the first part there, and GetRealmName() can still be
+-- empty during startup, so the old "<first name> - <realm>" key both collided
+-- between characters sharing a first name and split one character across two
+-- profiles. Read the full identity instead.
+local NAME_FUNCS = { "UnitFullName", "UnitNameUnmodified", "UnitName" }
+local function PlayerIdentity()
+    for i = 1, #NAME_FUNCS do
+        local fn = _G[NAME_FUNCS[i]]
+        if type(fn) == "function" then
+            local ok, name, tail = pcall(fn, "player")
+            if ok and type(name) == "string" and name ~= "" then
+                if type(tail) ~= "string" or tail == "" then tail = nil end
+                return name, tail
+            end
+        end
+    end
+    return nil, nil
+end
+
+-- Stable storage key, or nil while the client has not supplied the identity yet
+-- (retried at PLAYER_LOGIN). Never fall back to a first name alone: that is
+-- exactly what merged different characters into one profile.
+function NS.CharacterKey()
+    local name, tail = PlayerIdentity()
+    if not name then return nil end
+    if AG.isForever then
+        -- Surname is mandatory here; a missing one means "not ready yet".
+        return tail and (name .. " " .. tail) or nil
+    end
+    -- Elsewhere the second return is the realm.
+    local realm = tail or (GetRealmName and GetRealmName())
+    if type(realm) ~= "string" or realm == "" then return nil end
+    return name .. " - " .. realm
+end
+
+local function SpecBelongsTo(specKey, classToken)
+    local spec = specKey and NS.SPEC_BY_KEY and NS.SPEC_BY_KEY[specKey]
+    return spec ~= nil and (not classToken or spec.class == classToken)
+end
+
+local function LastLogStamp(profile)
+    local log = type(profile.log) == "table" and profile.log
+    local entry = log and log[#log]
+    return (type(entry) == "table" and entry.t) or ""
+end
+
+local function InstallForwarding(root)
+    local mt = getmetatable(root)
+    if not mt then
+        mt = {}
+        setmetatable(root, mt)
+    end
+    mt.__index = function(t, k)
+        if IsRootKey(k) then return rawget(t, k) end
+        local chars, activeKey = rawget(t, "chars"), rawget(t, "activeKey")
+        local active = chars and activeKey and chars[activeKey]
+        return active and active[k]
+    end
+    mt.__newindex = function(t, k, v)
+        if IsRootKey(k) then rawset(t, k, v) return end
+        local chars = rawget(t, "chars")
+        if type(chars) ~= "table" then
+            chars = {}
+            rawset(t, "chars", chars)
+        end
+        local activeKey = rawget(t, "activeKey")
+        if not activeKey then
+            -- Identity not resolved yet: keep the value raw for the next init
+            -- to fold in rather than dropping it.
+            rawset(t, k, v)
+            return
+        end
+        local active = chars[activeKey]
+        if type(active) ~= "table" then
+            active = {}
+            chars[activeKey] = active
+        end
+        active[k] = v
+    end
+end
+
+-- Returns true when the per-character store is ready. False means the client
+-- has not given us the name/class yet; PLAYER_LOGIN retries.
 function NS.InitSettingsDB()
     local root = type(AutoGearDB) == "table" and AutoGearDB or {}
     AutoGearDB = root
     local key = NS.CharacterKey()
-    if not key then return end -- player unit not ready yet; retried at login
     local classToken = UnitClass and select(2, UnitClass("player")) or nil
+    if not key or not classToken then return false end
+
     local chars = rawget(root, "chars")
     if type(chars) ~= "table" then
         chars = {}
         rawset(root, "chars", chars)
     end
 
-    local profile = chars[key]
-    local fresh = false
-    if rawget(root, "schema") ~= 2 then
-        -- one-time migration of the old flat table to the current character
-        local legacy = {}
-        for _, setting in ipairs(SETTING_KEYS) do
-            local value = rawget(root, setting)
-            if value ~= nil then
-                legacy[setting] = value
-                rawset(root, setting, nil)
-            end
+    -- Settings stored directly on the root (a flat schema-1 DB, or a write made
+    -- before the character was known) belong to this character. They must be
+    -- folded in and removed: a raw key permanently shadows every profile
+    -- because __index/__newindex only run for keys the table does not have, and
+    -- saved metatables are not restored on load.
+    local stray
+    for i = 1, #SETTING_KEYS do
+        local setting = SETTING_KEYS[i]
+        local value = rawget(root, setting)
+        if value ~= nil then
+            stray = stray or {}
+            stray[setting] = value
+            rawset(root, setting, nil)
         end
-        -- The flat table belonged to whoever logged out last. Only keep a
-        -- spec/scale that matches this character's class.
-        local legacySpec = legacy.specKey and NS.SPEC_BY_KEY and NS.SPEC_BY_KEY[legacy.specKey]
-        if legacySpec and classToken and legacySpec.class ~= classToken then
-            legacy.specKey, legacy.scaleName, legacy.scalePinned = nil, nil, nil
-        end
-        if next(legacy) then
-            if type(profile) ~= "table" then
-                profile = {}
-                chars[key] = profile
-            end
-            for setting, value in pairs(legacy) do profile[setting] = value end
-        end
-        rawset(root, "schema", 2)
+    end
+    if stray and stray.specKey and not SpecBelongsTo(stray.specKey, classToken) then
+        stray.specKey, stray.scaleName, stray.scalePinned = nil, nil, nil
     end
 
-    if type(profile) ~= "table" then
+    local profile = chars[key]
+    local fresh = type(profile) ~= "table"
+    if fresh then
         profile = {}
         chars[key] = profile
-        fresh = true
+    elseif profile.class and profile.class ~= classToken then
+        -- Same key, different class: the character was recreated under this
+        -- name, so its old spec/scale no longer apply.
+        profile.specKey, profile.scaleName, profile.scalePinned = nil, nil, nil
+        profile.log = nil
     end
+
+    -- Schema 2 keyed profiles by first name + realm. The realm part is
+    -- unreliable (empty at some logins, the real realm name at others), so
+    -- find every "<first name> - ..." profile rather than reconstructing the
+    -- key. Import the ones that belong to this class (newest last-log first)
+    -- and then drop them; they are the duplicated/shared profiles this fix
+    -- exists to remove.
+    local first = key:match("^(%S+)")
+    local legacyPrefix = first .. " - "
+    local legacyKeys = {}
+    for otherKey in pairs(chars) do
+        if otherKey ~= key and otherKey:sub(1, #legacyPrefix) == legacyPrefix then
+            legacyKeys[#legacyKeys + 1] = otherKey
+        end
+    end
+    if fresh and #legacyKeys > 0 then
+        local primary, others = nil, {}
+        for i = 1, #legacyKeys do
+            local old = chars[legacyKeys[i]]
+            if legacyKeys[i] ~= key and type(old) == "table" and old.class == classToken then
+                others[#others + 1] = old
+                local valid = SpecBelongsTo(old.specKey, classToken)
+                if not primary
+                    or (valid and not primary.valid)
+                    or (valid == primary.valid and LastLogStamp(old) >= LastLogStamp(primary.profile)) then
+                    primary = { profile = old, valid = valid }
+                end
+            end
+        end
+        if primary then
+            local ordered = { primary.profile }
+            for i = 1, #others do
+                if others[i] ~= primary.profile then ordered[#ordered + 1] = others[i] end
+            end
+            for i = 1, #ordered do
+                local src = ordered[i]
+                for s = 1, #SETTING_KEYS do
+                    local setting = SETTING_KEYS[s]
+                    if profile[setting] == nil and src[setting] ~= nil then
+                        profile[setting] = src[setting]
+                    end
+                end
+            end
+        end
+    end
+
+    -- Root strays fill gaps only, so an existing profile is never overwritten.
+    if stray then
+        for setting, value in pairs(stray) do
+            if profile[setting] == nil then profile[setting] = value end
+        end
+    end
+
     profile.class = classToken
-    if fresh then
+
+    if fresh and not stray then
         -- Copy the toggles from another character of the same class, but
         -- never the spec or scale: those are matched for this character.
         local template
@@ -211,25 +441,23 @@ function NS.InitSettingsDB()
         if template then CopySharedSettings(template, profile) end
     end
 
-    rawset(root, "activeKey", key)
-    if getmetatable(root) then return end
-    setmetatable(root, {
-        __index = function(t, k)
-            if IsRootKey(k) then return rawget(t, k) end
-            local active = rawget(t, "chars")[rawget(t, "activeKey")]
-            return active and active[k]
-        end,
-        __newindex = function(t, k, v)
-            if IsRootKey(k) then rawset(t, k, v) return end
-            local activeKey = rawget(t, "activeKey")
-            local active = rawget(t, "chars")[activeKey]
-            if not active then
-                active = {}
-                rawget(t, "chars")[activeKey] = active
+    -- First-name profiles of this class are redundant now: their settings
+    -- were imported above, or (profile already existed) were migrated by an
+    -- earlier run. Keep them if the import did not run, in case they hold
+    -- later writes from a login that could not resolve the full name.
+    if fresh then
+        for i = 1, #legacyKeys do
+            local old = chars[legacyKeys[i]]
+            if type(old) == "table" and old.class == classToken then
+                chars[legacyKeys[i]] = nil
             end
-            active[k] = v
-        end,
-    })
+        end
+    end
+
+    rawset(root, "activeKey", key)
+    rawset(root, "schema", DB_SCHEMA)
+    InstallForwarding(root)
+    return true
 end
 
 function AG.GetSpec()
@@ -325,16 +553,28 @@ local STAT_ALIASES = {
     HOLY_SPELL_DAMAGE = "HolySpellDamage",
 }
 
--- Physical armor is RESISTANCE0_NAME in GetItemStats; 1..6 are the schools.
+-- GetItemStats keys are global-string *names*, not their localized values, so
+-- these must be literal keys. (The old value-keyed form never matched, which
+-- silently dropped armor and resistances from the built-in weights.)
 local RESIST_NAMES = {
-    RESISTANCE0_NAME = "Armor",
-    RESISTANCE1_NAME = "HolyResist",
-    RESISTANCE2_NAME = "FireResist",
-    RESISTANCE3_NAME = "NatureResist",
-    RESISTANCE4_NAME = "FrostResist",
-    RESISTANCE5_NAME = "ShadowResist",
-    RESISTANCE6_NAME = "ArcaneResist",
+    ["RESISTANCE0_NAME"] = "Armor",
+    ["RESISTANCE1_NAME"] = "HolyResist",
+    ["RESISTANCE2_NAME"] = "FireResist",
+    ["RESISTANCE3_NAME"] = "NatureResist",
+    ["RESISTANCE4_NAME"] = "FrostResist",
+    ["RESISTANCE5_NAME"] = "ShadowResist",
+    ["RESISTANCE6_NAME"] = "ArcaneResist",
 }
+-- Some clients key the stats table by the localized string instead; accept
+-- both shapes. Build the aliases first so the table is not modified in pairs().
+do
+    local extra = {}
+    for literal, stat in pairs(RESIST_NAMES) do
+        local localized = _G[literal]
+        if type(localized) == "string" and localized ~= literal then extra[localized] = stat end
+    end
+    for k, v in pairs(extra) do RESIST_NAMES[k] = v end
+end
 
 local function StatNameForKey(key)
     if type(key) ~= "string" then return nil end
@@ -437,6 +677,7 @@ frame:RegisterEvent("QUEST_COMPLETE")
 frame:RegisterEvent("BAG_UPDATE_DELAYED")
 frame:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
 frame:RegisterEvent("PLAYER_LEVEL_UP")
+frame:RegisterEvent("SPELLS_CHANGED")
 frame:RegisterEvent("PLAYER_REGEN_ENABLED")
 frame:RegisterEvent("PLAYER_LOGIN")
 frame:SetScript("OnEvent", function(_, event, ...)
@@ -445,14 +686,18 @@ frame:SetScript("OnEvent", function(_, event, ...)
         if name == ADDON then NS.OnAddonLoaded()
         elseif name == "Pawn" then NS.OnPawnLoaded() end -- Pawn loads after us; re-check then
     elseif event == "PLAYER_LOGIN" then
-        -- Pawn finishes initializing around login; this is the reliable point
-        -- to adopt its scales even if its ADDON_LOADED came too early.
-        NS.InitSettingsDB() -- rerun now that the character name is certain
+        -- The character's full name is only certain at login on Forever, so
+        -- the per-character store is usually built here, not at ADDON_LOADED.
+        if not NS.FinishStartup() then
+            print("|cffff5555AutoGear|r could not read your character name; settings for this session are not saved per character.")
+        end
+        -- Pawn finishes initializing around login too; adopting its scale
+        -- here covers a Pawn whose ADDON_LOADED came before ours.
         NS.OnPawnLoaded()
         if NS.Minimap and NS.Minimap.Init then pcall(NS.Minimap.Init) end
     elseif event == "QUEST_COMPLETE" then
         NS.OnQuestComplete(true)
-    elseif event == "BAG_UPDATE_DELAYED" or event == "PLAYER_EQUIPMENT_CHANGED" or event == "PLAYER_LEVEL_UP" or event == "PLAYER_REGEN_ENABLED" then
+    elseif event == "BAG_UPDATE_DELAYED" or event == "PLAYER_EQUIPMENT_CHANGED" or event == "PLAYER_LEVEL_UP" or event == "SPELLS_CHANGED" or event == "PLAYER_REGEN_ENABLED" then
         NS.OnBagsChanged(event)
         if event == "PLAYER_REGEN_ENABLED" then
             NS.OnQuestComplete() -- retries only while the reward panel is open
@@ -460,9 +705,16 @@ frame:SetScript("OnEvent", function(_, event, ...)
     end
 end)
 
-function NS.OnAddonLoaded()
-    NS.InitSettingsDB()
-    AutoGearDB = ApplyDefaults(AutoGearDB or {})
+local startupReady = false
+
+-- One-time startup. Needs the character's full name and class, which the
+-- client can only be trusted for at PLAYER_LOGIN: at ADDON_LOADED the name is
+-- often just the first token and the realm is empty, which is how profiles
+-- used to end up shared between characters. Returns false until it succeeds.
+function NS.FinishStartup()
+    if startupReady then return true end
+    if not NS.InitSettingsDB() then return false end
+    AutoGearDB = ApplyDefaults(AutoGearDB)
     -- Default the target spec to the player's own class on first run so
     -- scoring has a fallback even before "/ag spec" is used.
     if not AutoGearDB.specKey and UnitClass then
@@ -497,14 +749,21 @@ function NS.OnAddonLoaded()
     else
         AG.Say("loaded. Pawn not found — using built-in weights. Type /ag for help.")
     end
-    AG.Log("addon loaded; pawn=" .. (NS.Pawn and NS.Pawn.IsAvailable() and "ready" or (AG.IsPawnLoadable() and "loading" or "absent")))
+    AG.Log("addon loaded; char=" .. tostring(NS.CharacterKey()) ..
+        "; pawn=" .. (NS.Pawn and NS.Pawn.IsAvailable() and "ready" or (AG.IsPawnLoadable() and "loading" or "absent")))
+    startupReady = true
+    return true
+end
+
+function NS.OnAddonLoaded()
+    NS.FinishStartup() -- may be too early for the name; PLAYER_LOGIN retries
 end
 
 -- Runs when Pawn finishes loading (after us) and again at PLAYER_LOGIN.
 -- Adopts the spec-matched scale unless the user pinned one.
 local pawnAnnounced = false
 function NS.OnPawnLoaded()
-    if not (NS.Pawn and AutoGearDB) or not NS.Pawn.IsAvailable() then return end
+    if not startupReady or not NS.Pawn.IsAvailable() then return end
     if not AutoGearDB.scalePinned then
         local suggested = NS.Pawn.SuggestScale(AG.GetSpec())
         if suggested then AutoGearDB.scaleName = suggested end

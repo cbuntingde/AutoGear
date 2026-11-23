@@ -48,24 +48,31 @@ variable after a `/reload` (logout saves it to disk).
 
 ## Per-character settings
 
-Every setting is stored per character (`Name - Realm`): spec, Pawn scale,
-every toggle, the minimap position, and that character's log. Switching
-characters no longer changes what the previous one had configured.
+Every setting is stored per character: spec, Pawn scale, every toggle, the
+minimap position, and that character's log. Switching characters does not
+change what the previous one had configured.
+
+On Forever the key is the character's full name (`Name Surname`), because
+that is what the server treats as unique; on other clients it is
+`Name - Realm`. Earlier versions keyed by first name + realm, which merged
+characters that share a first name and split one character across two
+profiles (the empty realm at login made that worse). Version 1.1.2 migrates
+those profiles into the full-name key once, preferring a profile whose spec
+matches the character's class and deleting the merged duplicates.
 
 The first time a character is seen, its shared toggles (quest/equip/BoE/
 weapons/tools/minimap/chat) are copied from another character of the same
 class if one exists; the spec and scale are matched fresh for the new
-character. A one-time migration moves the old flat settings to the
-character that is logged in when version 1.1.0 first runs.
+character.
 
 The saved file now looks like:
 
 ```lua
 AutoGearDB = {
-  schema = 2,
-  activeKey = "Name - Realm",
+  schema = 3,
+  activeKey = "Name Surname",
   chars = {
-    ["Name - Realm"] = { class = "HUNTER", specKey = "HUNTER_BM", ... },
+    ["Name Surname"] = { class = "HUNTER", specKey = "HUNTER_BM", ... },
   },
 }
 ```
@@ -78,9 +85,10 @@ AutoGearDB = {
   `World of Warcraft/_forever_/WTF/Account/<account>/SavedVariables/AutoGear.lua`
   after a logout or `/reload` (SavedVariables only flush to disk then).
 - `/ag test` prints the bag scan breakdown: how many items were seen,
-  equippable, scored, skipped as bind-on-equip, blocked by level/proficiency/
-  slot, unscored, and whether an upgrade was found. The same summary is
-  written to `/ag log` at most twice a minute when a scan finds nothing.
+  equippable, scored, skipped as bind-on-equip, blocked by armor tier or
+  proficiency, level, slot, unscored, and whether an upgrade was found. The
+  same summary is written to `/ag log` at most twice a minute when a scan
+  finds nothing.
 - The reward picker only runs while the turn-in reward panel is open. Progress
   kills and loot do not trigger it: the quest APIs keep returning the last
   accepted quest, so checking the choice count alone was not enough.
@@ -110,9 +118,16 @@ Right-click the minimap button to run `/ag test`; drag it to reposition.
    healing, mp5/hp5, and per-school damage use the client's current constant
    names (normalized, so spelling drift doesn't zero a stat).
 3. Rewards/items that are not equipment (bags, tokens, "no item link" choices)
-   simply score nothing and are never picked. Gear is gated on equippability
-   and level, not on the client's "Usable" flag (which is false for ordinary
-   gear on Forever).
+   simply score nothing and are never picked. Gear is gated on equippability,
+   required level, and armor type: only the heaviest tier the character has
+   actually trained is used (cloth → leather → mail → plate, so a hunter
+   wears leather until mail and a paladin mail until plate). Lighter tiers
+   are skipped even though the client allows them, because Forever grants
+   its 5% primary-stat armor bonus only when every piece matches the class's
+   type. Cloaks and miscellaneous armor are exempt from the tier gate. The
+   gate reads the trained passives in the spellbook, not the client's
+   "Usable" flag (false for ordinary gear on Forever) or `IsEquippableItem`
+   (which passes armor the class cannot wear).
 4. Quest: highest positive score wins via `GetQuestReward(index)`. If every
    choice is unscored (e.g. items not cached yet), the choice is left to you.
 5. Bags: highest gain over worn wins; 2H is compared against main+offhand
@@ -123,6 +138,10 @@ Right-click the minimap button to run `/ag test`; drag it to reposition.
    (or vice versa) unless `/ag weapons free`.
 7. Profession tools (skinning knife, mining pick, fishing poles, …) are never
    auto-equipped unless `/ag tools off`.
+8. Shields are only considered for warrior, paladin, and shaman, and only to
+   replace a shield already worn next to a one-hand weapon. Auto-equip and the
+   quest picker never start a sword-and-board setup, and never give a shield to
+   a dual-wielding or 2H character.
 
 ## Limitations
 

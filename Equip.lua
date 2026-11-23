@@ -73,13 +73,7 @@ local function InvSlots(invType)
     return map[invType]
 end
 
-local function InvTypeOf(link)
-    local _, _, _, invType = AutoGear.GetItemInfoInstant(link)
-    if invType and invType ~= "" then return invType end
-    local _, _, _, _, _, _, _, _, itemEquipLoc = AutoGear.GetItemInfo(link)
-    if itemEquipLoc and itemEquipLoc ~= "" then return itemEquipLoc end
-    return nil
-end
+local InvTypeOf = AutoGear.InvTypeOf
 
 local function EquippedScore(slot)
     local link = GetInventoryItemLink("player", slot)
@@ -104,16 +98,16 @@ local function ResetReport()
     report.items, report.equippable, report.scored = 0, 0, 0
     report.boe, report.failed, report.tools = 0, 0, 0
     report.level, report.slot, report.unscored = 0, 0, 0
-    report.notEquip = 0
+    report.armor, report.notEquip = 0, 0
     report.upgrades = 0
 end
 
 function NS.ScanSummary()
     return string.format(
-        "items=%d equippable=%d notEquip=%d scored=%d boe=%d failed=%d tool=%d level=%d slot=%d unscored=%d upgrades=%d",
-        report.items or 0, report.equippable or 0, report.notEquip or 0, report.scored or 0,
-        report.boe or 0, report.failed or 0, report.tools or 0, report.level or 0,
-        report.slot or 0, report.unscored or 0, report.upgrades or 0)
+        "items=%d equippable=%d notEquip=%d armor=%d scored=%d boe=%d failed=%d tool=%d level=%d slot=%d unscored=%d upgrades=%d",
+        report.items or 0, report.equippable or 0, report.notEquip or 0, report.armor or 0,
+        report.scored or 0, report.boe or 0, report.failed or 0, report.tools or 0,
+        report.level or 0, report.slot or 0, report.unscored or 0, report.upgrades or 0)
 end
 
 -- The client can silently refuse an equip (unique-equipped second ring, wrong
@@ -144,8 +138,8 @@ function NS.ResetFailedLinks()
     failedLinks = {}
 end
 
--- Class, level, and armor/weapon proficiency rules live in Core so the quest
--- path uses the same API fallbacks.
+-- Armor tier/proficiency rules live in Core so the quest path uses the same gate.
+local CanUseArmor = AutoGear.CanUseArmor
 
 local function MeetsLevel(link)
     local ok, _, _, _, _, minLevel = pcall(AutoGear.GetItemInfo, link)
@@ -166,6 +160,7 @@ local function FindBestUpgrade()
     AutoGear.EachBagSlot(function(bag, invSlot, link)
         report.items = report.items + 1
         if not AutoGear.IsEquippable(link) then report.notEquip = report.notEquip + 1 return end
+        if not CanUseArmor(link) then report.armor = report.armor + 1 return end
         report.equippable = report.equippable + 1
         if IsFailed(link) then report.failed = report.failed + 1 return end
         if SkipTools() and IsProfessionTool(link) then report.tools = report.tools + 1 return end
@@ -194,6 +189,12 @@ local function FindBestUpgrade()
             end
         elseif invType == "INVTYPE_WEAPONOFFHAND" or invType == "INVTYPE_SHIELD" or invType == "INVTYPE_HOLDABLE" then
             if mainIs2H then return end -- no off-hand while a 2H is equipped
+            if invType == "INVTYPE_SHIELD" and not AutoGear.CanUseShieldSetup() then
+                -- Never start a shield setup (dual-wielders, empty off-hand)
+                -- and never for classes without shield proficiency.
+                report.slot = report.slot + 1
+                return
+            end
             local eq = EquippedScore(17)
             if cand > eq and (not best or (cand - eq) > best.gain) then
                 best = { link = link, slot = 17, bag = bag, invSlot = invSlot, gain = cand - eq, note = "off-hand" }
