@@ -99,13 +99,13 @@ local function ResetReport()
     report.boe, report.failed, report.tools = 0, 0, 0
     report.level, report.slot, report.unscored = 0, 0, 0
     report.armor, report.notEquip, report.skill = 0, 0, 0
-    report.upgrades = 0
+    report.tier, report.upgrades = 0, 0
 end
 
 function NS.ScanSummary()
     return string.format(
-        "items=%d equippable=%d notEquip=%d armor=%d skill=%d scored=%d boe=%d failed=%d tool=%d level=%d slot=%d unscored=%d upgrades=%d",
-        report.items or 0, report.equippable or 0, report.notEquip or 0, report.armor or 0, report.skill or 0,
+        "items=%d equippable=%d notEquip=%d armor=%d skill=%d tier=%d scored=%d boe=%d failed=%d tool=%d level=%d slot=%d unscored=%d upgrades=%d",
+        report.items or 0, report.equippable or 0, report.notEquip or 0, report.armor or 0, report.skill or 0, report.tier or 0,
         report.scored or 0, report.boe or 0, report.failed or 0, report.tools or 0,
         report.level or 0, report.slot or 0, report.unscored or 0, report.upgrades or 0)
 end
@@ -229,8 +229,24 @@ local function FindBestUpgrade()
             -- With a locked setup a 2H stays a 2H: 1H candidates can't evict it.
             if LockWeapons() and mainIs2H and slots[1] == 16 then return end
             local eq = EquippedScore(slots[1])
+            local note = "slot " .. slots[1]
+            -- Forever's 5% primary-stat bonus needs every armor piece at the
+            -- class's top tier, so a worn lighter piece is replaced by any
+            -- top-tier candidate, even one whose raw score is lower.
+            if slots[1] ~= 16 then
+                local wornLink = GetInventoryItemLink("player", slots[1])
+                local wornTier = wornLink and AutoGear.ArmorSubclassOf(wornLink)
+                if wornTier then
+                    local bestTier = AutoGear.BestArmorSubclass()
+                    if bestTier and wornTier < bestTier and AutoGear.ArmorSubclassOf(link) == bestTier then
+                        eq = -1
+                        note = note .. ", tier"
+                        report.tier = report.tier + 1
+                    end
+                end
+            end
             if cand > eq and (not best or (cand - eq) > best.gain) then
-                best = { link = link, slot = slots[1], bag = bag, invSlot = invSlot, gain = cand - eq, note = "slot " .. slots[1] }
+                best = { link = link, slot = slots[1], bag = bag, invSlot = invSlot, gain = cand - eq, note = note }
             end
         end
     end)

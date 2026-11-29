@@ -4,7 +4,7 @@ local ADDON, NS = ...
 
 AutoGear = AutoGear or {}
 local AG = AutoGear
-AG.version = "1.1.4"
+AG.version = "1.1.5"
 
 -- Forever detection: Interface 16001 (WOW_PROJECT_CAMELOT when defined,
 -- else build number check, mirroring Pawn's VgerCore approach).
@@ -152,6 +152,28 @@ local function BestArmorSubclass(class, level)
     return best
 end
 
+-- Armor tier of an item (1 cloth .. 4 plate), or nil when the item is not
+-- tiered armor (weapons, shields, relics, misc).
+function AG.ArmorSubclassOf(link)
+    local classID, subclassID = AG.ItemClassOf(link)
+    if classID ~= 4 or type(subclassID) ~= "number" or subclassID < 1 or subclassID > 4 then
+        return nil
+    end
+    return subclassID
+end
+
+-- Highest armor tier the character may wear right now (1..4), or nil when
+-- the client can't be read. Same source as the gate: spellbook passives
+-- first, class/level table as fallback.
+function AG.BestArmorSubclass()
+    if type(UnitClass) ~= "function" then return nil end
+    local _, class = UnitClass("player")
+    if not class then return nil end
+    local level = (type(UnitLevel) == "function" and UnitLevel("player")) or 0
+    if type(level) ~= "number" or level <= 0 then return nil end
+    return BestArmorSubclass(class, level)
+end
+
 function AG.CanUseArmor(link)
     local classID, subclassID = AG.ItemClassOf(link)
     if classID ~= 4 then return true end -- not armor: other gates decide
@@ -160,12 +182,9 @@ function AG.CanUseArmor(link)
     end
     -- Cloaks are itemized as cloth but have no heavier counterpart.
     if AG.InvTypeOf(link) == "INVTYPE_CLOAK" then return true end
-    if type(UnitClass) ~= "function" then return true end
-    local _, class = UnitClass("player")
-    if not class then return true end
-    local level = (type(UnitLevel) == "function" and UnitLevel("player")) or 0
-    if type(level) ~= "number" or level <= 0 then return true end
-    return subclassID == BestArmorSubclass(class, level)
+    local best = AG.BestArmorSubclass()
+    if not best then return true end
+    return subclassID == best
 end
 
 -- Weapon proficiency gate. IsEquippableItem passes weapons a class has not

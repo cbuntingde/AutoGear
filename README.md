@@ -87,8 +87,9 @@ AutoGearDB = {
 - `/ag test` prints the bag scan breakdown: how many items were seen,
   equippable, scored, skipped as bind-on-equip, blocked by armor tier, weapon
   proficiency, level, slot, unscored, and whether an upgrade was found. The
-  same summary is written to `/ag log` at most twice a minute when a scan
-  finds nothing.
+  `tier=` count lists below-tier armor slots for which a top-tier replacement
+  is waiting in the bags. The same summary is written to `/ag log` at most
+  twice a minute when a scan finds nothing.
 - The reward picker only runs while the turn-in reward panel is open. Progress
   kills and loot do not trigger it: the quest APIs keep returning the last
   accepted quest, so checking the choice count alone was not enough.
@@ -132,6 +133,11 @@ Right-click the minimap button to run `/ag test`; drag it to reposition.
    gates read the trained passives in the spellbook, not the client's "Usable"
    flag (false for ordinary gear on Forever) or `IsEquippableItem` (which
    passes armor and weapons the class cannot use).
+   When a class trains a heavier tier (mail at 40 for hunters/shamans, plate
+   for warriors/paladins), a worn piece still on the lighter tier is replaced
+   by any top-tier piece in the bags, even one with a lower raw score, so the
+   5% all-matching-set bonus is restored instead of waiting for a lucky drop.
+   The equip message and `/ag log` mark these as `slot N, tier`.
 4. Quest: highest positive score wins via `GetQuestReward(index)`. If every
    choice is unscored (e.g. items not cached yet), the choice is left to you.
 5. Bags: highest gain over worn wins; 2H is compared against main+offhand
