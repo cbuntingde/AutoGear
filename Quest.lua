@@ -30,6 +30,8 @@ local function ScoreChoices()
                 -- A reward the class has no proficiency for can never be
                 -- equipped; never spend the choice on it.
                 unscored = unscored + 1
+            elseif AutoGear.InvTypeOf(link) == "INVTYPE_WEAPONOFFHAND" and not AutoGear.CanDualWield() then
+                unscored = unscored + 1
             elseif AutoGear.InvTypeOf(link) == "INVTYPE_SHIELD" and not AutoGear.CanUseShieldSetup() then
                 -- Same shield rule as auto-equip: no shield for classes
                 -- without proficiency, and none to start a sword-and-board.

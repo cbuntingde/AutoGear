@@ -129,10 +129,16 @@ Right-click the minimap button to run `/ag test`; drag it to reposition.
    Forever grants its 5% primary-stat armor bonus only when every piece matches
    the class's type. Cloaks and miscellaneous armor are exempt from the tier
    gate. Weapons the character has never trained (a low-level paladin and a
-   two-handed sword) are skipped, because the client refuses the equip. Both
-   gates read the trained passives in the spellbook, not the client's "Usable"
-   flag (false for ordinary gear on Forever) or `IsEquippableItem` (which
-   passes armor and weapons the class cannot use).
+   two-handed sword) are skipped, because the client refuses the equip.
+   Weapon proficiency is read from the character's skill lines — the same
+   list the Skills tab shows and the client enforces — with the spellbook
+   passives as fallback, so a hunter without the Axes skill never tries an
+   axe even though `IsEquippableItem` says it fits. Relics are class-bound
+   (libram paladin, idol druid, totem shaman), and off-hand weapons are only
+   considered when the client reports dual-wield ability; held-in-off-hand
+   items stay allowed. Proficiency is class-wide on Forever — specs change
+   how gear is used, not what can be equipped. None of this reads the
+   client's "Usable" flag (false for ordinary gear on Forever).
    When a class trains a heavier tier (mail at 40 for hunters/shamans, plate
    for warriors/paladins), a worn piece still on the lighter tier is replaced
    by any top-tier piece in the bags, even one with a lower raw score, so the

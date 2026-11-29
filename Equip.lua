@@ -205,6 +205,12 @@ local function FindBestUpgrade()
                 report.slot = report.slot + 1
                 return
             end
+            if invType == "INVTYPE_WEAPONOFFHAND" and not AutoGear.CanDualWield() then
+                -- The client refuses off-hand weapons for classes that cannot
+                -- dual-wield; held-in-off-hand items stay allowed.
+                report.slot = report.slot + 1
+                return
+            end
             local eq = EquippedScore(17)
             if cand > eq and (not best or (cand - eq) > best.gain) then
                 best = { link = link, slot = 17, bag = bag, invSlot = invSlot, gain = cand - eq, note = "off-hand" }
@@ -313,6 +319,10 @@ function NS.OnBagsChanged(event)
     if event == "PLAYER_LEVEL_UP" or event == "SPELLS_CHANGED" then
         failedLinks = {}
         if AutoGear.ResetSpellbookCache then AutoGear.ResetSpellbookCache() end
+    elseif event == "SKILL_LINES_CHANGED" then
+        -- Fires for every profession skill-up too; only drop the backoff when
+        -- a skill line was actually learned (e.g. a weapon proficiency).
+        if AutoGear.ResetSpellbookCache and AutoGear.ResetSpellbookCache() then failedLinks = {} end
     end
     if scanPending then return end
     scanPending = true

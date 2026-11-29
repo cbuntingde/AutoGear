@@ -4,7 +4,7 @@ local ADDON, NS = ...
 
 AutoGear = AutoGear or {}
 local AG = AutoGear
-AG.version = "1.1.5"
+AG.version = "1.1.6"
 
 -- Forever detection: Interface 16001 (WOW_PROJECT_CAMELOT when defined,
 -- else build number check, mirroring Pawn's VgerCore approach).
@@ -174,11 +174,21 @@ function AG.BestArmorSubclass()
     return BestArmorSubclass(class, level)
 end
 
+-- Relics are class-bound (ItemArmorSubclass 7 libram, 8 idol, 9 totem,
+-- 10 sigil); the client refuses a relic the class cannot use.
+local RELIC_CLASS = { [7] = "PALADIN", [8] = "DRUID", [9] = "SHAMAN", [10] = "DEATHKNIGHT" }
+
 function AG.CanUseArmor(link)
     local classID, subclassID = AG.ItemClassOf(link)
     if classID ~= 4 then return true end -- not armor: other gates decide
+    local relic = RELIC_CLASS[subclassID]
+    if relic then
+        if type(UnitClass) ~= "function" then return true end
+        local _, class = UnitClass("player")
+        return not class or class == relic
+    end
     if type(subclassID) ~= "number" or subclassID < 1 or subclassID > 4 then
-        return true -- misc armor, shields, relics: not tiered
+        return true -- misc armor, shields: not tiered
     end
     -- Cloaks are itemized as cloth but have no heavier counterpart.
     if AG.InvTypeOf(link) == "INVTYPE_CLOAK" then return true end
@@ -187,54 +197,135 @@ function AG.CanUseArmor(link)
     return subclassID == best
 end
 
--- Weapon proficiency gate. IsEquippableItem passes weapons a class has not
--- trained (a low-level paladin and a two-handed sword), and the client then
--- silently refuses the equip, which used to be re-attempted on every scan.
--- Match the weapon's subclass (client ItemWeaponSubclass ids) to the passive
--- the spellbook must contain. Only trust a negative when the spellbook
--- actually enumerates weapon skills; otherwise allow, so a missing or
--- localized passive name never blocks a legal weapon.
+-- Off-hand weapons need the client's dual-wield ability; held-in-off-hand
+-- items (orbs, books) do not. CanDualWield is the client's own answer.
+function AG.CanDualWield()
+    if type(CanDualWield) ~= "function" then return true end
+    local ok, can = pcall(CanDualWield)
+    if not ok or can == nil then return true end
+    return can == true
+end
+
+-- Weapon proficiency gate. The client refuses equips for weapons the
+-- character has no proficiency in, and IsEquippableItem does not report it.
+-- The authoritative source is the character's skill lines (the Skills tab):
+-- Blizzard_UIPanels_Game/Camelot/SkillsFrame.lua enumerates the weapon lines
+-- by id (43 Swords, 44 Axes, 45 Bows, 46 Guns, 54 Maces, 55 Two-Handed
+-- Swords, 136 Staves, 160 Two-Handed Maces, 162 Fist Weapons/Unarmed,
+-- 172 Two-Handed Axes, 173 Daggers, 176 Thrown, 226 Crossbows, 228 Wands,
+-- 229 Polearms), and those are exactly what the client enforces. Weapon
+-- subclasses are ItemWeaponSubclass ids. The spellbook passives are a
+-- fallback for clients where C_SkillInfo is unavailable; if neither source
+-- can be read, allow the weapon and let the refused-equip backoff handle it
+-- rather than block legal gear.
 local WEAPON_SKILLS = {
-    [0] = { "Axes", "Axe", "One-Handed Axes", "One-Handed Axe" },
-    [1] = { "Two-Handed Axes", "Two-Handed Axe", "2H Axes", "2H Axe" },
-    [2] = { "Bows", "Bow" },
-    [3] = { "Guns", "Gun" },
-    [4] = { "Maces", "Mace", "One-Handed Maces", "One-Handed Mace" },
-    [5] = { "Two-Handed Maces", "Two-Handed Mace", "2H Maces", "2H Mace" },
-    [6] = { "Polearms", "Polearm" },
-    [7] = { "Swords", "Sword", "One-Handed Swords", "One-Handed Sword" },
-    [8] = { "Two-Handed Swords", "Two-Handed Sword", "2H Swords", "2H Sword" },
-    [10] = { "Staves", "Staff" },
-    [11] = { "Fist Weapons", "Fist Weapon" },
-    [12] = { "Fist Weapons", "Fist Weapon" },
-    [15] = { "Daggers", "Dagger" },
-    [16] = { "Thrown", "Throwing" },
-    [18] = { "Crossbows", "Crossbow" },
-    [19] = { "Wands", "Wand" },
+    [0]  = { ids = { 44 },  names = { "Axes", "Axe", "One-Handed Axes", "One-Handed Axe" } },
+    [1]  = { ids = { 172 }, names = { "Two-Handed Axes", "Two-Handed Axe", "2H Axes", "2H Axe" } },
+    [2]  = { ids = { 45 },  names = { "Bows", "Bow" } },
+    [3]  = { ids = { 46 },  names = { "Guns", "Gun" } },
+    [4]  = { ids = { 54 },  names = { "Maces", "Mace", "One-Handed Maces", "One-Handed Mace" } },
+    [5]  = { ids = { 160 }, names = { "Two-Handed Maces", "Two-Handed Mace", "2H Maces", "2H Mace" } },
+    [6]  = { ids = { 229 }, names = { "Polearms", "Polearm" } },
+    [7]  = { ids = { 43 },  names = { "Swords", "Sword", "One-Handed Swords", "One-Handed Sword" } },
+    [8]  = { ids = { 55 },  names = { "Two-Handed Swords", "Two-Handed Sword", "2H Swords", "2H Sword" } },
+    [10] = { ids = { 136 }, names = { "Staves", "Staff" } },
+    -- Bearclaw/Catclaw are unused item subclasses; Unarmed carries fist
+    -- weapons, and all three share the one skill line.
+    [11] = { ids = { 162 }, names = { "Fist Weapons", "Fist Weapon", "Unarmed" } },
+    [12] = { ids = { 162 }, names = { "Fist Weapons", "Fist Weapon", "Unarmed" } },
+    [13] = { ids = { 162 }, names = { "Fist Weapons", "Fist Weapon", "Unarmed" } },
+    [15] = { ids = { 173 }, names = { "Daggers", "Dagger" } },
+    [16] = { ids = { 176 }, names = { "Thrown", "Throwing" } },
+    [18] = { ids = { 226 }, names = { "Crossbows", "Crossbow" } },
+    [19] = { ids = { 228 }, names = { "Wands", "Wand" } },
 }
+
+-- Skill lines: { byID = {...}, byName = {...} }, or false when unreadable.
+local skillLines
+local function ReadSkillLines()
+    if skillLines ~= nil then return skillLines or nil end
+    local function finish(byID, byName)
+        skillLines = { byID = byID, byName = byName }
+        return skillLines
+    end
+    local info = C_SkillInfo
+    if info and type(info.GetNumSkillLines) == "function" and type(info.GetSkillLineInfo) == "function" then
+        local ok, n = pcall(info.GetNumSkillLines)
+        if ok and type(n) == "number" and n > 0 then
+            local byID, byName = {}, {}
+            for i = 1, n do
+                local ok2, entry = pcall(info.GetSkillLineInfo, i)
+                if ok2 and type(entry) == "table" then
+                    if type(entry.skillID) == "number" then byID[entry.skillID] = true end
+                    if type(entry.name) == "string" then byName[entry.name:lower()] = true end
+                end
+            end
+            return finish(byID, byName)
+        end
+    end
+    if type(GetNumSkillLines) == "function" and type(GetSkillLineInfo) == "function" then
+        local ok, n = pcall(GetNumSkillLines)
+        if ok and type(n) == "number" and n > 0 then
+            local byName = {}
+            for i = 1, n do
+                local ok2, name = pcall(GetSkillLineInfo, i)
+                if ok2 and type(name) == "string" then byName[name:lower()] = true end
+            end
+            return finish({}, byName)
+        end
+    end
+    skillLines = false
+    return nil
+end
+
 local weaponSkillsReadable
 local function AnyWeaponSkillKnown()
     if weaponSkillsReadable == nil then
         weaponSkillsReadable = false
-        for _, names in pairs(WEAPON_SKILLS) do
-            if SpellbookKnowsAny(names) then weaponSkillsReadable = true break end
+        for _, skill in pairs(WEAPON_SKILLS) do
+            if SpellbookKnowsAny(skill.names) then weaponSkillsReadable = true break end
         end
     end
     return weaponSkillsReadable
 end
 
--- Cleared when spells change (training a weapon skill must unblock it).
+-- Cleared when skills change. Returns true when the known skill-line set
+-- actually changed, so callers only drop the refused-equip backoff for real
+-- training (SKILL_LINES_CHANGED also fires on profession skill-ups).
 function AG.ResetSpellbookCache()
+    local before = skillLines and skillLines.byID or nil
+    skillLines = nil
     weaponSkillsReadable = nil
+    local lines = ReadSkillLines()
+    if not (lines and before) then return false end
+    for id in pairs(lines.byID) do
+        if before[id] ~= true then return true end
+    end
+    for id in pairs(before) do
+        if lines.byID[id] ~= true then return true end
+    end
+    return false
 end
 
 function AG.CanUseWeapon(link)
     local classID, subclassID = AG.ItemClassOf(link)
     if classID ~= 2 then return true end -- not a weapon
-    local names = WEAPON_SKILLS[subclassID]
-    if not names then return true end -- unarmed/misc/fishing pole: other gates decide
-    if not AnyWeaponSkillKnown() then return true end
-    return SpellbookKnowsAny(names)
+    local skill = WEAPON_SKILLS[subclassID]
+    if not skill then return true end -- warglaive/misc/fishing pole: other gates decide
+    local lines = ReadSkillLines()
+    if lines then
+        for _, id in ipairs(skill.ids) do
+            if lines.byID[id] then return true end
+        end
+        for _, name in ipairs(skill.names) do
+            if lines.byName[name:lower()] then return true end
+        end
+        return false
+    end
+    if AnyWeaponSkillKnown() then
+        return SpellbookKnowsAny(skill.names)
+    end
+    return true
 end
 
 -- Right-click-equip a bag item by location: the proven path (BagBrother and
@@ -767,6 +858,7 @@ frame:RegisterEvent("BAG_UPDATE_DELAYED")
 frame:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
 frame:RegisterEvent("PLAYER_LEVEL_UP")
 frame:RegisterEvent("SPELLS_CHANGED")
+frame:RegisterEvent("SKILL_LINES_CHANGED")
 frame:RegisterEvent("PLAYER_REGEN_ENABLED")
 frame:RegisterEvent("PLAYER_LOGIN")
 frame:SetScript("OnEvent", function(_, event, ...)
@@ -786,7 +878,7 @@ frame:SetScript("OnEvent", function(_, event, ...)
         if NS.Minimap and NS.Minimap.Init then pcall(NS.Minimap.Init) end
     elseif event == "QUEST_COMPLETE" then
         NS.OnQuestComplete(true)
-    elseif event == "BAG_UPDATE_DELAYED" or event == "PLAYER_EQUIPMENT_CHANGED" or event == "PLAYER_LEVEL_UP" or event == "SPELLS_CHANGED" or event == "PLAYER_REGEN_ENABLED" then
+    elseif event == "BAG_UPDATE_DELAYED" or event == "PLAYER_EQUIPMENT_CHANGED" or event == "PLAYER_LEVEL_UP" or event == "SPELLS_CHANGED" or event == "SKILL_LINES_CHANGED" or event == "PLAYER_REGEN_ENABLED" then
         NS.OnBagsChanged(event)
         if event == "PLAYER_REGEN_ENABLED" then
             NS.OnQuestComplete() -- retries only while the reward panel is open
