@@ -85,7 +85,7 @@ AutoGearDB = {
   `World of Warcraft/_forever_/WTF/Account/<account>/SavedVariables/AutoGear.lua`
   after a logout or `/reload` (SavedVariables only flush to disk then).
 - `/ag test` prints the bag scan breakdown: how many items were seen,
-  equippable, scored, skipped as bind-on-equip, blocked by armor tier or
+  equippable, scored, skipped as bind-on-equip, blocked by armor tier, weapon
   proficiency, level, slot, unscored, and whether an upgrade was found. The
   same summary is written to `/ag log` at most twice a minute when a scan
   finds nothing.
@@ -99,9 +99,11 @@ AutoGearDB = {
   directly (the same call BagBrother/Scrap use). Finger/trinket upgrades must
   beat both slots when only the fallback exists.
 - If the client silently refuses an equip (unique-equipped second ring,
-  proficiency, level), only that item link is backed off for 5 minutes; other
-  upgrades keep being evaluated. A successful equip removes the link from the
-  bags, so it is never re-picked.
+  proficiency, level), only that item link is backed off, escalating on each
+  further refusal: 2 minutes, 4, 8, up to 30 minutes. A one-off refusal clears
+  quickly; an item that is genuinely unusable stops being retried. Training a
+  skill or leveling resets the backoff. Other upgrades keep being evaluated.
+  A successful equip removes the link from the bags, so it is never re-picked.
 
 The addon compartment button, the minimap button (left-click), or `/ag`
 opens the options panel, which is also listed under Interface > AddOns.
@@ -119,15 +121,17 @@ Right-click the minimap button to run `/ag test`; drag it to reposition.
    names (normalized, so spelling drift doesn't zero a stat).
 3. Rewards/items that are not equipment (bags, tokens, "no item link" choices)
    simply score nothing and are never picked. Gear is gated on equippability,
-   required level, and armor type: only the heaviest tier the character has
-   actually trained is used (cloth → leather → mail → plate, so a hunter
-   wears leather until mail and a paladin mail until plate). Lighter tiers
-   are skipped even though the client allows them, because Forever grants
-   its 5% primary-stat armor bonus only when every piece matches the class's
-   type. Cloaks and miscellaneous armor are exempt from the tier gate. The
-   gate reads the trained passives in the spellbook, not the client's
-   "Usable" flag (false for ordinary gear on Forever) or `IsEquippableItem`
-   (which passes armor the class cannot wear).
+   required level, armor type, and weapon proficiency: only the heaviest armor
+   tier the character has actually trained is used (cloth → leather → mail →
+   plate, so a hunter wears leather until mail and a paladin mail until plate).
+   Lighter tiers are skipped even though the client allows them, because
+   Forever grants its 5% primary-stat armor bonus only when every piece matches
+   the class's type. Cloaks and miscellaneous armor are exempt from the tier
+   gate. Weapons the character has never trained (a low-level paladin and a
+   two-handed sword) are skipped, because the client refuses the equip. Both
+   gates read the trained passives in the spellbook, not the client's "Usable"
+   flag (false for ordinary gear on Forever) or `IsEquippableItem` (which
+   passes armor and weapons the class cannot use).
 4. Quest: highest positive score wins via `GetQuestReward(index)`. If every
    choice is unscored (e.g. items not cached yet), the choice is left to you.
 5. Bags: highest gain over worn wins; 2H is compared against main+offhand
@@ -145,9 +149,12 @@ Right-click the minimap button to run `/ag test`; drag it to reposition.
 
 ## Limitations
 
-- Built-in weights score item stats only. Weapon DPS is not exposed by
-  `GetItemStats`, so without Pawn a weapon with no stats can score 0 and be
-  ignored. With Pawn loaded, weapon DPS is included in the score.
+- Built-in weights score item stats. `GetItemStats` exposes no weapon DPS, so
+  without Pawn weapons are scored by item level instead (the candidate and the
+  worn weapon use the same proxy, so the per-slot comparison stays
+  consistent). That ranks higher item-level weapons above lower ones, but it
+  does not know one weapon is a better fit for your spec. With Pawn loaded,
+  the scale score includes weapon DPS and spec-specific value.
 - `INVTYPE_WEAPON` one-handers are only considered for the main hand. A
   dual-wield off-hand upgrade is not auto-equipped unless the item is
   off-hand-only (`INVTYPE_WEAPONOFFHAND`).

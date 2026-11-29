@@ -4,7 +4,7 @@ local ADDON, NS = ...
 
 AutoGear = AutoGear or {}
 local AG = AutoGear
-AG.version = "1.1.3"
+AG.version = "1.1.4"
 
 -- Forever detection: Interface 16001 (WOW_PROJECT_CAMELOT when defined,
 -- else build number check, mirroring Pawn's VgerCore approach).
@@ -119,9 +119,18 @@ local ARMOR_LEVEL = {
 local function SpellbookKnows(name)
     local find = C_SpellBook and C_SpellBook.FindSpellBookSlotForSpell
     if type(find) ~= "function" then return nil end
-    local ok, slot = pcall(find, name)
+    -- includeHidden/includeOffSpec so replaced or off-spec passives still count
+    -- (a proficiency trained in another spec is still a proficiency).
+    local ok, slot = pcall(find, name, true, true, false, true)
     if not ok then return nil end
     return slot ~= nil and slot ~= 0
+end
+
+local function SpellbookKnowsAny(names)
+    for i = 1, #names do
+        if SpellbookKnows(names[i]) == true then return true end
+    end
+    return false
 end
 
 -- Highest armor subclass this character may wear right now. "Cloth" is the
@@ -157,6 +166,56 @@ function AG.CanUseArmor(link)
     local level = (type(UnitLevel) == "function" and UnitLevel("player")) or 0
     if type(level) ~= "number" or level <= 0 then return true end
     return subclassID == BestArmorSubclass(class, level)
+end
+
+-- Weapon proficiency gate. IsEquippableItem passes weapons a class has not
+-- trained (a low-level paladin and a two-handed sword), and the client then
+-- silently refuses the equip, which used to be re-attempted on every scan.
+-- Match the weapon's subclass (client ItemWeaponSubclass ids) to the passive
+-- the spellbook must contain. Only trust a negative when the spellbook
+-- actually enumerates weapon skills; otherwise allow, so a missing or
+-- localized passive name never blocks a legal weapon.
+local WEAPON_SKILLS = {
+    [0] = { "Axes", "Axe", "One-Handed Axes", "One-Handed Axe" },
+    [1] = { "Two-Handed Axes", "Two-Handed Axe", "2H Axes", "2H Axe" },
+    [2] = { "Bows", "Bow" },
+    [3] = { "Guns", "Gun" },
+    [4] = { "Maces", "Mace", "One-Handed Maces", "One-Handed Mace" },
+    [5] = { "Two-Handed Maces", "Two-Handed Mace", "2H Maces", "2H Mace" },
+    [6] = { "Polearms", "Polearm" },
+    [7] = { "Swords", "Sword", "One-Handed Swords", "One-Handed Sword" },
+    [8] = { "Two-Handed Swords", "Two-Handed Sword", "2H Swords", "2H Sword" },
+    [10] = { "Staves", "Staff" },
+    [11] = { "Fist Weapons", "Fist Weapon" },
+    [12] = { "Fist Weapons", "Fist Weapon" },
+    [15] = { "Daggers", "Dagger" },
+    [16] = { "Thrown", "Throwing" },
+    [18] = { "Crossbows", "Crossbow" },
+    [19] = { "Wands", "Wand" },
+}
+local weaponSkillsReadable
+local function AnyWeaponSkillKnown()
+    if weaponSkillsReadable == nil then
+        weaponSkillsReadable = false
+        for _, names in pairs(WEAPON_SKILLS) do
+            if SpellbookKnowsAny(names) then weaponSkillsReadable = true break end
+        end
+    end
+    return weaponSkillsReadable
+end
+
+-- Cleared when spells change (training a weapon skill must unblock it).
+function AG.ResetSpellbookCache()
+    weaponSkillsReadable = nil
+end
+
+function AG.CanUseWeapon(link)
+    local classID, subclassID = AG.ItemClassOf(link)
+    if classID ~= 2 then return true end -- not a weapon
+    local names = WEAPON_SKILLS[subclassID]
+    if not names then return true end -- unarmed/misc/fishing pole: other gates decide
+    if not AnyWeaponSkillKnown() then return true end
+    return SpellbookKnowsAny(names)
 end
 
 -- Right-click-equip a bag item by location: the proven path (BagBrother and
@@ -608,6 +667,17 @@ function AG.Score(link)
     end
     local spec = AG.GetSpec()
     if spec then
+        -- GetItemStats exposes no reliable weapon DPS, so built-in weights would
+        -- score every weapon 0 (and never upgrade it) without Pawn. Score
+        -- weapons by item level instead; the candidate and the worn weapon use
+        -- the same path, so the per-slot comparison stays consistent.
+        local classID = AG.ItemClassOf(link)
+        if classID == 2 then
+            local ok, ilvl = pcall(function() return select(4, AG.GetItemInfo(link)) end)
+            if ok and type(ilvl) == "number" and ilvl > 0 then
+                return ilvl, "ilevel:weapon"
+            end
+        end
         local stats = AG.GetItemStats(link)
         if stats then
             local total = 0

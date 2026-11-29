@@ -98,22 +98,26 @@ local function ResetReport()
     report.items, report.equippable, report.scored = 0, 0, 0
     report.boe, report.failed, report.tools = 0, 0, 0
     report.level, report.slot, report.unscored = 0, 0, 0
-    report.armor, report.notEquip = 0, 0
+    report.armor, report.notEquip, report.skill = 0, 0, 0
     report.upgrades = 0
 end
 
 function NS.ScanSummary()
     return string.format(
-        "items=%d equippable=%d notEquip=%d armor=%d scored=%d boe=%d failed=%d tool=%d level=%d slot=%d unscored=%d upgrades=%d",
-        report.items or 0, report.equippable or 0, report.notEquip or 0, report.armor or 0,
+        "items=%d equippable=%d notEquip=%d armor=%d skill=%d scored=%d boe=%d failed=%d tool=%d level=%d slot=%d unscored=%d upgrades=%d",
+        report.items or 0, report.equippable or 0, report.notEquip or 0, report.armor or 0, report.skill or 0,
         report.scored or 0, report.boe or 0, report.failed or 0, report.tools or 0,
         report.level or 0, report.slot or 0, report.unscored or 0, report.upgrades or 0)
 end
 
 -- The client can silently refuse an equip (unique-equipped second ring, wrong
 -- armor/weapon proficiency, level too low). Those leave the item in the bags,
--- so the same link would win every scan. Back off only that link.
-local FAIL_BACKOFF = 300
+-- so the same link would win every scan. Back off only that link, escalating
+-- each time it is refused again: a one-off refusal (bag race, unique-equipped
+-- pair) clears in two minutes, while a genuinely unusable item stretches to
+-- half-hour gaps instead of clogging every scan.
+local FAIL_BACKOFF_BASE = 120
+local FAIL_BACKOFF_MAX = 1800
 local failedLinks = {}
 
 local function Now()
@@ -121,17 +125,22 @@ local function Now()
 end
 
 local function IsFailed(link)
-    local retryAt = failedLinks[link]
-    if not retryAt then return false end
-    if retryAt <= Now() then
-        failedLinks[link] = nil
+    local entry = failedLinks[link]
+    if not entry then return false end
+    if entry.retryAt <= Now() then
+        entry.retryAt = nil -- strikes kept, so the next failure backs off longer
         return false
     end
     return true
 end
 
 local function MarkFailed(link)
-    failedLinks[link] = Now() + FAIL_BACKOFF
+    local entry = failedLinks[link] or { strikes = 0 }
+    entry.strikes = entry.strikes + 1
+    local delay = FAIL_BACKOFF_BASE * 2 ^ (entry.strikes - 1)
+    if delay > FAIL_BACKOFF_MAX then delay = FAIL_BACKOFF_MAX end
+    entry.retryAt = Now() + delay
+    failedLinks[link] = entry
 end
 
 function NS.ResetFailedLinks()
@@ -161,6 +170,7 @@ local function FindBestUpgrade()
         report.items = report.items + 1
         if not AutoGear.IsEquippable(link) then report.notEquip = report.notEquip + 1 return end
         if not CanUseArmor(link) then report.armor = report.armor + 1 return end
+        if not AutoGear.CanUseWeapon(link) then report.skill = report.skill + 1 return end
         report.equippable = report.equippable + 1
         if IsFailed(link) then report.failed = report.failed + 1 return end
         if SkipTools() and IsProfessionTool(link) then report.tools = report.tools + 1 return end
@@ -284,7 +294,10 @@ local function RunScan()
 end
 
 function NS.OnBagsChanged(event)
-    if event == "PLAYER_LEVEL_UP" then failedLinks = {} end
+    if event == "PLAYER_LEVEL_UP" or event == "SPELLS_CHANGED" then
+        failedLinks = {}
+        if AutoGear.ResetSpellbookCache then AutoGear.ResetSpellbookCache() end
+    end
     if scanPending then return end
     scanPending = true
     if C_Timer and C_Timer.After then
