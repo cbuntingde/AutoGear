@@ -90,10 +90,13 @@ function bridge.Diagnose()
     return out
 end
 
--- Ordinal of a spec inside its class in NS.SPECS. Vanilla/classic Pawn scales
--- use SpecID 1..3 in exactly this order (Paladin: 1 Holy, 2 Protection,
--- 3 Retribution), so the ordinal is the SpecID.
+-- SpecID of a spec for matching Pawn's ClassID/SpecID metadata. Vanilla/classic
+-- Pawn scales use SpecID 1..3 in class order (Paladin: 1 Holy, 2 Protection,
+-- 3 Retribution), so position is normally the SpecID. Specs that don't fit
+-- that shape (Druid's split Feral: Cat and Bear both need SpecID 2) carry an
+-- explicit pawnSpecID.
 local function SpecOrdinal(spec)
+    if spec.pawnSpecID then return spec.pawnSpecID end
     local n = 0
     for _, s in ipairs(NS.SPECS) do
         if s.class == spec.class then

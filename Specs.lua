@@ -5,8 +5,11 @@ local ADDON, NS = ...
 NS.SPECS = {}
 NS.SPEC_BY_KEY = {}
 
-local function Spec(classToken, className, specKey, specName, role, weights)
-    local s = { class = classToken, className = className, key = classToken .. "_" .. specKey, spec = specKey, name = specName, role = role, weights = weights }
+-- pawnSpecID overrides the classic Pawn SpecID that PawnBridge otherwise
+-- derives from the spec's position in its class. Needed where a class has more
+-- entries than Pawn's 1..3 scales (Druid's Feral is split into Cat and Bear).
+local function Spec(classToken, className, specKey, specName, role, weights, pawnSpecID)
+    local s = { class = classToken, className = className, key = classToken .. "_" .. specKey, spec = specKey, name = specName, role = role, weights = weights, pawnSpecID = pawnSpecID }
     table.insert(NS.SPECS, s)
     NS.SPEC_BY_KEY[s.key] = s
     return s
@@ -59,10 +62,21 @@ Spec("MAGE", "Mage", "FROST", "Frost", "DPS", With(CASTER, { FrostSpellDamage = 
 Spec("WARLOCK", "Warlock", "AFF", "Affliction", "DPS", With(CASTER, { ShadowSpellDamage = 1.0, SpellDamage = 0.85, Stamina = 0.4 }))
 Spec("WARLOCK", "Warlock", "DEMO", "Demonology", "DPS", With(CASTER, { ShadowSpellDamage = 1.0, SpellDamage = 0.85, Stamina = 0.45 }))
 Spec("WARLOCK", "Warlock", "DESTRO", "Destruction", "DPS", With(CASTER, { FireSpellDamage = 0.9, ShadowSpellDamage = 0.9, SpellDamage = 0.85 }))
--- Druid
-Spec("DRUID", "Druid", "BAL", "Balance", "DPS", With(CASTER, { ArcaneSpellDamage = 1.0, NatureSpellDamage = 1.0, SpellDamage = 0.8 }))
-Spec("DRUID", "Druid", "FERAL", "Feral", "DPS", { Strength = 1.0, Agility = 1.0, Ap = 0.55, FeralAp = 0.55, HitRating = 0.7, CritRating = 0.6, HasteRating = 0.35, Stamina = 0.35, Armor = 0.1 })
-Spec("DRUID", "Druid", "RESTO", "Restoration", "HEALER", With(HEALER, {}))
+-- Druid. Feral is split: Cat is the melee DPS form, Bear the tank form, and
+-- Forever scales both forms' paw damage off equipped weapon DPS (see
+-- doc/feral-cat-bear-specs.md). Weights are normalized from published
+-- level-60 EP tables, not Pawn. Both feral entries map to Pawn's single Feral
+-- scale (SpecID 2), so Restoration must stay at SpecID 3.
+local FERAL_CAT = { Agility = 1.0, Strength = 0.87, Ap = 0.43, FeralAp = 0.43, HitRating = 1.2, CritRating = 1.4, ExpertiseRating = 0.9, HasteRating = 0.6, Stamina = 0.13, Intellect = 0.05, Armor = 0.01, Health = 0.02 }
+local FERAL_BEAR = { Stamina = 1.0, Armor = 0.2, Strength = 0.41, Agility = 0.33, Ap = 0.19, FeralAp = 0.19, HitRating = 0.75, ExpertiseRating = 0.9, DefenseRating = 0.45, CritRating = 0.45, HasteRating = 0.28, DodgeRating = 0.05, Health = 0.08 }
+Spec("DRUID", "Druid", "BAL", "Balance", "DPS", With(CASTER, { ArcaneSpellDamage = 1.0, NatureSpellDamage = 1.0, SpellDamage = 0.8 }), 1)
+Spec("DRUID", "Druid", "FERAL_CAT", "Feral (Cat)", "DPS", FERAL_CAT, 2)
+Spec("DRUID", "Druid", "FERAL_BEAR", "Feral (Bear)", "TANK", FERAL_BEAR, 2)
+Spec("DRUID", "Druid", "RESTO", "Restoration", "HEALER", With(HEALER, {}), 3)
+
+-- 1.2.0 replaced the single Feral entry with Cat/Bear. Keep the old key valid
+-- so a saved profile is not read as another class's and cleared on startup.
+NS.SPEC_BY_KEY["DRUID_FERAL"] = NS.SPEC_BY_KEY["DRUID_FERAL_CAT"]
 
 -- Match user input like "mage frost", "pal ret", "PRIEST_SHADOW" or
 -- "beast mastery" to a spec. Returns spec table, or nil when unknown or
@@ -79,6 +93,9 @@ local SPEC_ALIASES = {
     ASSA = "ASSASSINATION", SUB = "SUBTLETY",
     AFF = "AFFLICTION", DEMO = "DEMONOLOGY", DESTRO = "DESTRUCTION",
     ENH = "ENHANCEMENT", ELE = "ELEMENTAL", BAL = "BALANCE",
+    -- Druid Feral split (1.2.0): bare "feral" defaults to the Cat DPS role.
+    FERAL = "FERALCAT", CAT = "FERALCAT", FERALDPS = "FERALCAT",
+    BEAR = "FERALBEAR", FERALTANK = "FERALBEAR",
 }
 
 local function Squash(value)

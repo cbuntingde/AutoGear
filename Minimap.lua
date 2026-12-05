@@ -116,8 +116,8 @@ local function ShowTooltip(self)
         else
             GameTooltip:AddLine("Weights: built-in (Pawn not loaded)", 0.75, 0.75, 0.75)
         end
-        GameTooltip:AddLine(string.format("Quest rewards: %s   Auto-equip: %s",
-            AutoGearDB.autoQuest and "ON" or "OFF", AutoGearDB.autoEquip and "ON" or "OFF"), 0.6, 0.8, 0.6)
+        GameTooltip:AddLine(string.format("Quest rewards: %s   Bags: %s",
+            AutoGear.GetMode("quest"), AutoGear.GetMode("equip")), 0.6, 0.8, 0.6)
     end
     GameTooltip:AddLine(" ")
     GameTooltip:AddLine("Left-click: options", 0.7, 0.7, 0.7)

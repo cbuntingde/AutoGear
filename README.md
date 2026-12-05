@@ -2,12 +2,13 @@
 
 Automatically gears your character for the spec **you** choose:
 
-- **Quest rewards** — when a quest offers a choice, AutoGear scores every
-  option and takes the best one for your spec.
+- **Quest rewards** — when a quest offers a choice, AutoGear compares each eligible
+  option to your worn gear and can claim the best upgrade for your spec.
 - **Bag upgrades** — after loot, AutoGear scans your bags and equips the
   single biggest upgrade (then converges on the rest via follow-up scans).
 - **Pawn integration** — Pawn scores are the source of truth whenever Pawn
-  is loaded. Without Pawn, built-in per-spec weights score `GetItemStats()`.
+  can score the full comparison. Built-in per-spec weights score `GetItemStats()`
+  when Pawn cannot score all the items in that decision.
 
 ## Requirements
 
@@ -33,11 +34,11 @@ variable after a `/reload` (logout saves it to disk).
 | Command | What it does |
 |---|---|
 | `/ag status` | Character, spec, Pawn scale, toggles |
-| `/ag spec <class> <spec>` | e.g. `/ag spec mage frost`, `/ag spec pal ret` — all 9 classes × 3 specs |
+| `/ag spec <class> <spec>` | e.g. `/ag spec mage frost`, `/ag spec pal ret` — 28 specs, with Druid Feral split into Cat DPS and Bear tank (`/ag spec druid bear`) |
 | `/ag scale list` | Visible Pawn scales (localized names) |
 | `/ag scale <name>` / `/ag scale auto` | Pin a Pawn scale (localized or internal name) or follow the spec |
-| `/ag quest on\|off` | Auto-pick best quest reward (default ON) |
-| `/ag equip on\|off` | Auto-equip bag upgrades (default ON) |
+| `/ag quest on\|off\|recommend` | Auto-pick best quest reward (default ON) |
+| `/ag equip on\|off\|recommend` | Auto-equip bag upgrades (default ON) |
 | `/ag binds on\|off` | Also auto-equip bind-on-equip (default OFF) |
 | `/ag weapons lock\|free` | Keep 1H+shield vs 2H setup (default lock) |
 | `/ag tools on\|off` | Never auto-equip skinning/fishing/etc. tools (default ON) |
@@ -84,12 +85,8 @@ AutoGearDB = {
   copy it, open
   `World of Warcraft/_forever_/WTF/Account/<account>/SavedVariables/AutoGear.lua`
   after a logout or `/reload` (SavedVariables only flush to disk then).
-- `/ag test` prints the bag scan breakdown: how many items were seen,
-  equippable, scored, skipped as bind-on-equip, blocked by armor tier, weapon
-  proficiency, level, slot, unscored, and whether an upgrade was found. The
-  `tier=` count lists below-tier armor slots for which a top-tier replacement
-  is waiting in the bags. The same summary is written to `/ag log` at most
-  twice a minute when a scan finds nothing.
+- `/ag test` previews an upgrade and lists why items were skipped. The same
+  breakdown appears in the Activity tab.
 - The reward picker only runs while the turn-in reward panel is open. Progress
   kills and loot do not trigger it: the quest APIs keep returning the last
   accepted quest, so checking the choice count alone was not enough.
@@ -104,10 +101,14 @@ AutoGearDB = {
   further refusal: 2 minutes, 4, 8, up to 30 minutes. A one-off refusal clears
   quickly; an item that is genuinely unusable stops being retried. Training a
   skill or leveling resets the backoff. Other upgrades keep being evaluated.
-  A successful equip removes the link from the bags, so it is never re-picked.
+  A successful equip is checked against the destination slot.
 
 The addon compartment button, the minimap button (left-click), or `/ag`
 opens the options panel, which is also listed under Interface > AddOns.
+Use **Overview** to preview an upgrade with **Scan Bags**, **Settings** to
+choose off, recommend or automatic independently for quests and bags and
+protect specific equipment slots, and **Activity** to see decisions and scan
+details. Scan Bags is a preview even with automatic bag equipping enabled.
 Right-click the minimap button to run `/ag test`; drag it to reposition.
 
 ## How it picks
@@ -144,8 +145,10 @@ Right-click the minimap button to run `/ag test`; drag it to reposition.
    by any top-tier piece in the bags, even one with a lower raw score, so the
    5% all-matching-set bonus is restored instead of waiting for a lucky drop.
    The equip message and `/ag log` mark these as `slot N, tier`.
-4. Quest: highest positive score wins via `GetQuestReward(index)`. If every
-   choice is unscored (e.g. items not cached yet), the choice is left to you.
+4. Quest: highest eligible gain over worn gear wins. If any choice is still
+   waiting for item data after a short wait or there is no eligible upgrade,
+   the choice stays manual. Gear above the character's current level stays
+   available for manual selection.
 5. Bags: highest gain over worn wins; 2H is compared against main+offhand
    combined; fingers/trinkets against the weaker slot; never in combat
    (`InCombatLockdown`), one equip per scan, bind-on-equip skipped unless
@@ -167,14 +170,14 @@ Right-click the minimap button to run `/ag test`; drag it to reposition.
   consistent). That ranks higher item-level weapons above lower ones, but it
   does not know one weapon is a better fit for your spec. With Pawn loaded,
   the scale score includes weapon DPS and spec-specific value.
-- `INVTYPE_WEAPON` one-handers are only considered for the main hand. A
-  dual-wield off-hand upgrade is not auto-equipped unless the item is
-  off-hand-only (`INVTYPE_WEAPONOFFHAND`).
+- Regular one-handers can upgrade the off hand when dual wielding and exact
+  slot targeting is available. Automatic swaps consider one bag item at a
+  time, including the worn off hand in comparisons against two-hand weapons.
 
 ## Files
 
 - `AutoGear.toc` — Interface 16001 manifest.
-- `Specs.lua` — 27 class/spec entries + fallback weights.
+- `Specs.lua` — 28 class/spec entries + fallback weights (Feral split into Cat DPS and Bear tank).
 - `PawnBridge.lua` — safe Pawn calls (never errors when Pawn is absent).
 - `Core.lua` — DB, scoring, events, slash commands.
 - `Quest.lua` — `QUEST_COMPLETE` reward picker.

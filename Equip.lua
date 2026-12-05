@@ -54,71 +54,32 @@ local function LockWeapons()
     return not (AutoGearDB and AutoGearDB.lockWeapons == false)
 end
 
+local SLOT_MAP = {
+    INVTYPE_HEAD = { 1 }, INVTYPE_NECK = { 2 }, INVTYPE_SHOULDER = { 3 },
+    INVTYPE_CHEST = { 5 }, INVTYPE_ROBE = { 5 }, INVTYPE_WAIST = { 6 },
+    INVTYPE_LEGS = { 7 }, INVTYPE_FEET = { 8 }, INVTYPE_WRIST = { 9 },
+    INVTYPE_HAND = { 10 }, INVTYPE_CLOAK = { 15 },
+    INVTYPE_WEAPON = { 16 }, INVTYPE_WEAPONMAINHAND = { 16 },
+    INVTYPE_2HWEAPON = { 16 }, INVTYPE_RANGED = { 18 },
+    INVTYPE_RANGEDRIGHT = { 18 }, INVTYPE_THROWN = { 18 },
+    INVTYPE_RELIC = { 18 },
+}
+
 local function InvSlots(invType)
     if not invType or SKIP_TYPES[invType] then return nil end
     if DUAL_SLOTS[invType] then return DUAL_SLOTS[invType] end
-    local map = {
-        INVTYPE_HEAD = { 1 }, INVTYPE_NECK = { 2 }, INVTYPE_SHOULDER = { 3 },
-        INVTYPE_CHEST = { 5 }, INVTYPE_ROBE = { 5 }, INVTYPE_WAIST = { 6 },
-        INVTYPE_LEGS = { 7 }, INVTYPE_FEET = { 8 }, INVTYPE_WRIST = { 9 },
-        INVTYPE_HAND = { 10 }, INVTYPE_CLOAK = { 15 },
-        INVTYPE_WEAPON = { 16 }, INVTYPE_WEAPONMAINHAND = { 16 },
-        INVTYPE_2HWEAPON = { 16 }, INVTYPE_RANGED = { 18 },
-        INVTYPE_RANGEDRIGHT = { 18 }, INVTYPE_THROWN = { 18 },
-        INVTYPE_RELIC = { 18 },
-    }
     if invType == "INVTYPE_WEAPONOFFHAND" or invType == "INVTYPE_SHIELD" or invType == "INVTYPE_HOLDABLE" then
         return { 17 }
     end
-    return map[invType]
+    return SLOT_MAP[invType]
 end
 
 local InvTypeOf = AutoGear.InvTypeOf
 
-local function EquippedScore(slot)
-    local link = GetInventoryItemLink("player", slot)
-    if not link then return -1, nil end
-    local score = AutoGear.Score(link)
-    return score or -1, link
-end
-
-local function IsBindOnEquip(link)
-    -- bindType is the 14th GetItemInfo return; select() avoids miscounting.
-    local ok, bindType = pcall(function()
-        return select(14, AutoGear.GetItemInfo(link))
-    end)
-    if not ok then return false end
-    return bindType == 2 -- LE_ITEM_BIND_ON_EQUIP
-end
-
--- Scan diagnostics for the log and /ag test.
-local report = {}
-local function ResetReport()
-    for k in pairs(report) do report[k] = nil end
-    report.items, report.equippable, report.scored = 0, 0, 0
-    report.boe, report.failed, report.tools = 0, 0, 0
-    report.level, report.slot, report.unscored = 0, 0, 0
-    report.armor, report.notEquip, report.skill = 0, 0, 0
-    report.tier, report.upgrades = 0, 0
-end
-
-function NS.ScanSummary()
-    return string.format(
-        "items=%d equippable=%d notEquip=%d armor=%d skill=%d tier=%d scored=%d boe=%d failed=%d tool=%d level=%d slot=%d unscored=%d upgrades=%d",
-        report.items or 0, report.equippable or 0, report.notEquip or 0, report.armor or 0, report.skill or 0, report.tier or 0,
-        report.scored or 0, report.boe or 0, report.failed or 0, report.tools or 0,
-        report.level or 0, report.slot or 0, report.unscored or 0, report.upgrades or 0)
-end
-
--- The client can silently refuse an equip (unique-equipped second ring, wrong
--- armor/weapon proficiency, level too low). Those leave the item in the bags,
--- so the same link would win every scan. Back off only that link, escalating
--- each time it is refused again: a one-off refusal (bag race, unique-equipped
--- pair) clears in two minutes, while a genuinely unusable item stretches to
--- half-hour gaps instead of clogging every scan.
-local FAIL_BACKOFF_BASE = 120
-local FAIL_BACKOFF_MAX = 1800
 local failedLinks = {}
+local pendingData = {}
+local report = {}
+local EQUIP_TIMEOUT = 0.8
 
 local function Now()
     return (GetTime and GetTime()) or 0
@@ -126,7 +87,7 @@ end
 
 local function IsFailed(link)
     local entry = failedLinks[link]
-    if not entry then return false end
+    if not entry or not entry.retryAt then return false end
     if entry.retryAt <= Now() then
         entry.retryAt = nil -- strikes kept, so the next failure backs off longer
         return false
@@ -137,8 +98,8 @@ end
 local function MarkFailed(link)
     local entry = failedLinks[link] or { strikes = 0 }
     entry.strikes = entry.strikes + 1
-    local delay = FAIL_BACKOFF_BASE * 2 ^ (entry.strikes - 1)
-    if delay > FAIL_BACKOFF_MAX then delay = FAIL_BACKOFF_MAX end
+    local delay = 120 * 2 ^ math.min(entry.strikes - 1, 4)
+    delay = math.min(delay, 1800)
     entry.retryAt = Now() + delay
     failedLinks[link] = entry
 end
@@ -147,204 +108,285 @@ function NS.ResetFailedLinks()
     failedLinks = {}
 end
 
--- Armor tier/proficiency rules live in Core so the quest path uses the same gate.
-local CanUseArmor = AutoGear.CanUseArmor
-
-local function MeetsLevel(link)
-    local ok, _, _, _, _, minLevel = pcall(AutoGear.GetItemInfo, link)
-    if not ok or type(minLevel) ~= "number" then return true end
-    local level = UnitLevel and UnitLevel("player")
-    if type(level) ~= "number" or level <= 0 then return true end
-    return level >= minLevel
+local function SlotLocked(slot)
+    local locks = AutoGearDB and AutoGearDB.lockedSlots
+    return type(locks) == "table" and locks[slot] == true
 end
 
--- Find the single best equip action. Returns { link, slot, gain, note } or nil.
-local function FindBestUpgrade()
-    local best = nil
-    ResetReport()
-    local mainLink = GetInventoryItemLink("player", 16)
-    local mainInvType = mainLink and InvTypeOf(mainLink) or nil
-    local mainIs2H = mainInvType == "INVTYPE_2HWEAPON"
+local CanUseArmor = AutoGear.CanUseArmor
 
-    AutoGear.EachBagSlot(function(bag, invSlot, link)
-        report.items = report.items + 1
-        if not AutoGear.IsEquippable(link) then report.notEquip = report.notEquip + 1 return end
-        if not CanUseArmor(link) then report.armor = report.armor + 1 return end
-        if not AutoGear.CanUseWeapon(link) then report.skill = report.skill + 1 return end
-        report.equippable = report.equippable + 1
-        if IsFailed(link) then report.failed = report.failed + 1 return end
-        if SkipTools() and IsProfessionTool(link) then report.tools = report.tools + 1 return end
-        if not MeetsLevel(link) then report.level = report.level + 1 return end
-        local invType = InvTypeOf(link)
-        local slots = InvSlots(invType)
-        if not slots then report.slot = report.slot + 1 return end
-        local cand = AutoGear.Score(link)
-        if not cand or cand <= 0 then report.unscored = report.unscored + 1 return end
-        report.scored = report.scored + 1
-        if IsBindOnEquip(link) and not (AutoGearDB and AutoGearDB.equipBinds) then
-            report.boe = report.boe + 1
-            return
-        end
+local function Worn(slot)
+    return GetInventoryItemLink("player", slot)
+end
 
-        if invType == "INVTYPE_2HWEAPON" then
-            if LockWeapons() and mainLink and not mainIs2H then return end -- keep 1H + off-hand
-            local mainScore = EquippedScore(16)
-            local offScore = EquippedScore(17)
-            local wearing = mainScore + (offScore > 0 and offScore or 0)
-            if cand > wearing then
-                local gain = cand - wearing
-                if not best or gain > best.gain then
-                    best = { link = link, slot = 16, bag = bag, invSlot = invSlot, gain = gain, note = "2H vs worn" }
-                end
-            end
-        elseif invType == "INVTYPE_WEAPONOFFHAND" or invType == "INVTYPE_SHIELD" or invType == "INVTYPE_HOLDABLE" then
-            if mainIs2H then return end -- no off-hand while a 2H is equipped
-            if invType == "INVTYPE_SHIELD" and not AutoGear.CanUseShieldSetup() then
-                -- Never start a shield setup (dual-wielders, empty off-hand)
-                -- and never for classes without shield proficiency.
-                report.slot = report.slot + 1
-                return
-            end
-            if invType == "INVTYPE_WEAPONOFFHAND" and not AutoGear.CanDualWield() then
-                -- The client refuses off-hand weapons for classes that cannot
-                -- dual-wield; held-in-off-hand items stay allowed.
-                report.slot = report.slot + 1
-                return
-            end
-            local eq = EquippedScore(17)
-            if cand > eq and (not best or (cand - eq) > best.gain) then
-                best = { link = link, slot = 17, bag = bag, invSlot = invSlot, gain = cand - eq, note = "off-hand" }
-            end
-        elseif #slots == 2 then -- finger / trinket
-            local s1 = EquippedScore(slots[1])
-            local s2 = EquippedScore(slots[2])
-            if AutoGear.HasSlotTargetedEquip() then -- beat the weaker one
-                local weakSlot, weak = slots[1], s1
-                if s2 < s1 then weakSlot, weak = slots[2], s2 end
-                if cand > weak and (not best or (cand - weak) > best.gain) then
-                    best = { link = link, slot = weakSlot, bag = bag, invSlot = invSlot, gain = cand - weak, note = "weaker slot" }
-                end
-            else
-                -- "use" fallback picks its own finger: only safe beating both.
-                local strong = math.max(s1, s2)
-                if cand > strong and (not best or (cand - strong) > best.gain) then
-                    best = { link = link, slot = slots[1], bag = bag, invSlot = invSlot, gain = cand - strong, note = "either slot" }
-                end
-            end
-        else
-            -- With a locked setup a 2H stays a 2H: 1H candidates can't evict it.
-            if LockWeapons() and mainIs2H and slots[1] == 16 then return end
-            local eq = EquippedScore(slots[1])
-            local note = "slot " .. slots[1]
-            -- Forever's 5% primary-stat bonus needs every armor piece at the
-            -- class's top tier, so a worn lighter piece is replaced by any
-            -- top-tier candidate, even one whose raw score is lower.
-            if slots[1] ~= 16 then
-                local wornLink = GetInventoryItemLink("player", slots[1])
-                local wornTier = wornLink and AutoGear.ArmorSubclassOf(wornLink)
-                if wornTier then
-                    local bestTier = AutoGear.BestArmorSubclass()
-                    if bestTier and wornTier < bestTier and AutoGear.ArmorSubclassOf(link) == bestTier then
-                        eq = -1
-                        note = note .. ", tier"
-                        report.tier = report.tier + 1
-                    end
-                end
-            end
-            if cand > eq and (not best or (cand - eq) > best.gain) then
-                best = { link = link, slot = slots[1], bag = bag, invSlot = invSlot, gain = cand - eq, note = note }
-            end
+local function WornScore(link, score)
+    if not link then return 0 end
+    return score(link)
+end
+
+-- Shared by bag scanning and the reward picker. A nil result has a reason,
+-- including "pending" when a decision needs more item data.
+function NS.CompareGear(link, score, forBag)
+    if not link then return nil, "pending" end
+    local invType = InvTypeOf(link)
+    local slots = InvSlots(invType)
+    if not invType then
+        if AutoGear.GetItemInfo(link) then return nil, "Not equipment" end
+        return nil, "pending"
+    end
+    if not slots or not AutoGear.IsEquippable(link) then return nil, "Not equipment" end
+
+    local itemName, _, _, _, minLevel = AutoGear.GetItemInfo(link)
+    if not itemName or type(minLevel) ~= "number" then return nil, "pending" end
+    local level = UnitLevel("player")
+    if type(level) ~= "number" or level <= 0 then return nil, "Character level unavailable" end
+    if minLevel > level then return nil, "Requires level " .. minLevel end
+    if not CanUseArmor(link) then return nil, "Armor proficiency or tier" end
+    if not AutoGear.CanUseWeapon(link) then return nil, "Weapon proficiency" end
+    if SkipTools() and IsProfessionTool(link) then return nil, "Profession tool" end
+    if forBag and not (AutoGearDB and AutoGearDB.equipBinds) then
+        local bindType = select(14, AutoGear.GetItemInfo(link))
+        if type(bindType) ~= "number" then return nil, "pending" end
+        if bindType == 2 then return nil, "Bind on Equip" end
+    end
+
+    local main, off = Worn(16), Worn(17)
+    local mainType = main and InvTypeOf(main)
+    if main and not mainType then return nil, "pending" end
+    local mainIs2H = mainType == "INVTYPE_2HWEAPON"
+    local hasShield = off and InvTypeOf(off) == "INVTYPE_SHIELD"
+    if invType == "INVTYPE_2HWEAPON" then
+        if LockWeapons() and main and not mainIs2H then return nil, "Weapon setup locked" end
+        if off and SlotLocked(17) then return nil, "Off hand locked" end
+    elseif slots[1] == 16 and mainIs2H and LockWeapons() then
+        return nil, "Weapon setup locked"
+    elseif slots[1] == 17 then
+        if not main or mainIs2H then return nil, "Needs a one-hand main weapon" end
+        if LockWeapons() and hasShield and invType ~= "INVTYPE_SHIELD" then
+            return nil, "Weapon setup locked"
         end
-    end)
-    if best then report.upgrades = report.upgrades + 1 end
+        if invType == "INVTYPE_SHIELD" and not AutoGear.CanUseShieldSetup() then
+            return nil, "Requires an existing shield setup"
+        end
+        if invType == "INVTYPE_WEAPONOFFHAND" and not AutoGear.CanDualWield() then
+            return nil, "Dual wield unavailable"
+        end
+    end
+    local targeted = AutoGear.HasSlotTargetedEquip()
+    if invType == "INVTYPE_WEAPON" and main and not mainIs2H and AutoGear.CanDualWield()
+        and not (LockWeapons() and hasShield) and (not forBag or targeted) then
+        slots = { 16, 17 }
+    end
+
+    local candidate, source = score(link)
+    if candidate == nil then return nil, "pending" end
+    if candidate <= 0 then return nil, "No score for this setup" end
+    local best, canUseBag
+    local dualSlot = DUAL_SLOTS[invType] ~= nil
+    for _, slot in ipairs(slots) do
+        local worn = Worn(slot)
+        local current = WornScore(worn, score)
+        if current == nil then return nil, "pending" end
+        if invType == "INVTYPE_2HWEAPON" and off then
+            local offScore = WornScore(off, score)
+            if offScore == nil then return nil, "pending" end
+            current = current + offScore
+        end
+        local tier = AutoGear.ArmorSubclassOf(link)
+        local wornTier = worn and AutoGear.ArmorSubclassOf(worn)
+        local transition = tier and wornTier and tier > wornTier and tier == AutoGear.BestArmorSubclass()
+        local gain = candidate - current
+        local improves = worn ~= link and (gain > 0 or transition)
+        if dualSlot then
+            if not improves or SlotLocked(slot) then canUseBag = false
+            elseif canUseBag == nil then canUseBag = true end
+        end
+        if improves and not SlotLocked(slot) and (not best or gain > best.gain) then
+            best = { link = link, worn = worn, slot = slot, gain = gain, source = source,
+                note = transition and "Armor tier upgrade" or "Higher gear score" }
+        end
+    end
+    if not best then return nil, "No upgrade for an unlocked slot" end
+    if dualSlot and forBag and not targeted and not canUseBag then
+        return nil, "Cannot safely target the weaker slot"
+    end
+    if dualSlot then best.otherWorn = Worn(slots[1] == best.slot and slots[2] or slots[1]) end
+    best.canUseBag = dualSlot and canUseBag == true
+        or (not dualSlot and (best.slot ~= 17 or invType ~= "INVTYPE_WEAPON"))
     return best
 end
 
-local scanPending = false
--- Failed equips report no error, so the same action would be picked on every
--- scan. Back off the link (see failedLinks) and immediately look for the next
--- best upgrade instead of stalling all equips.
-local lastAttemptLink, lastAttemptTime = nil, 0
-local lastNoActionLog = 0
-local function RunScan()
-    scanPending = false
-    if not (AutoGearDB and AutoGearDB.autoEquip) then return end
-    if InCombatLockdown() then return end
-    local action = FindBestUpgrade()
-    if not action then
-        -- Explain the silence in /ag log, but at most twice a minute.
-        local now = Now()
-        if now - lastNoActionLog >= 30 then
-            lastNoActionLog = now
-            AutoGear.Log("equip: no upgrade (" .. NS.ScanSummary() .. ")")
-        end
-        return
-    end
-    local now = Now()
-    if action.link == lastAttemptLink and (now - lastAttemptTime) < 2 then return end
-    lastAttemptLink, lastAttemptTime = action.link, now
-    local how = AutoGear.EquipAction(action)
-    AutoGear.Log("equip: " .. action.link .. " gain=" .. string.format("%.1f", action.gain) .. " via " .. tostring(how))
-    if not how then
-        MarkFailed(action.link)
-        AutoGear.Say("Found an upgrade but no working equip API — leaving " .. action.link .. " in your bags.")
-        return
-    end
-    AutoGear.Say("Equipping upgrade: " .. action.link .. " (+" .. string.format("%.1f", action.gain) .. ", " .. action.note .. ").")
-    if C_Timer and C_Timer.After then
-        local link, bag, invSlot, how = action.link, action.bag, action.invSlot, how
-        local function Refused()
-            MarkFailed(link)
-            AutoGear.Log("equip refused by client: " .. link)
-            NS.OnBagsChanged("EQUIP_REFUSED")
-        end
-        C_Timer.After(0.8, function()
-            if not (AutoGearDB and AutoGearDB.autoEquip) then return end
-            if not AutoGear.BagHasLink(link) then return end
-            -- The name path can no-op without raising; try the proven bag use
-            -- once before treating the equip as refused.
-            if how == "name" and AutoGear.UseBagItem(bag, invSlot) then
-                AutoGear.Log("equip: name path left " .. link .. " in bags; tried use fallback")
-                C_Timer.After(0.8, function()
-                    if (AutoGearDB and AutoGearDB.autoEquip) and AutoGear.BagHasLink(link) then Refused() end
-                end)
-                return
+local function FindBestUpgrade()
+    local score, fallback = AutoGear.NewScorer()
+    local function Scan()
+        report, pendingData = {}, {}
+        local best, seen, candidates = nil, {}, {}
+        AutoGear.EachBagSlot(function(bag, slot, link)
+            seen[link] = (seen[link] or 0) + 1
+            local action, reason
+            if IsFailed(link) then reason = "Retry cooldown"
+            else action, reason = NS.CompareGear(link, score, true) end
+            if action then
+                action.bag, action.invSlot = bag, slot
+                candidates[#candidates + 1] = action
+            else
+                report[reason] = (report[reason] or 0) + 1
+                if reason == "pending" then
+                    local id = ItemIDOf(link) or tonumber(link:match("item:(%d+)"))
+                    if id then pendingData[id] = true end
+                end
             end
-            Refused()
         end)
+        for _, action in ipairs(candidates) do
+            action.sameItemCopies = seen[action.link] > 1
+            if action.sameItemCopies and not action.canUseBag then
+                local reason = "Identical items prevent exact targeting"
+                report[reason] = (report[reason] or 0) + 1
+            elseif not best or action.gain > best.gain then
+                best = action
+            end
+        end
+        return best
     end
+    local best = Scan()
+    if fallback() then best = Scan() end
+    return best
+end
+
+function NS.ScanSummary()
+    local parts = {}
+    for reason, count in pairs(report) do
+        parts[#parts + 1] = (reason == "pending" and "Waiting for item data" or reason) .. " (" .. count .. ")"
+    end
+    table.sort(parts)
+    return table.concat(parts, ", ")
+end
+
+local scanPending, attempt, lastStatus
+local lastIdleLog = 0
+
+local function Publish(action, status)
+    NS.BagRecommendation, NS.BagStatus = action, status
+    if NS.UI then NS.UI.Refresh() end
+    if (status ~= lastStatus or status == "Equipped" or status == "Equip could not be verified")
+        and status ~= "Checking equipment change" then
+        if action or Now() - lastIdleLog >= 30 then
+            AutoGear.Log("Bags: " .. status .. (action and (" - " .. action.link) or ""))
+            if not action then lastIdleLog = Now() end
+        end
+        lastStatus = status
+    end
+end
+
+local function ConfirmEquip()
+    if not attempt then return false end
+    local action = attempt.action
+    local destination = Worn(action.slot)
+    if destination ~= action.link then
+        if attempt.how ~= "use" or not action.canUseBag then return false end
+        local invType = InvTypeOf(action.link)
+        local slots = DUAL_SLOTS[invType]
+        if not slots then return false end
+        local other = slots[1] == action.slot and slots[2] or slots[1]
+        if action.otherWorn == action.link or Worn(other) ~= action.link then return false end
+    end
+    attempt = nil
+    failedLinks[action.link] = nil
+    Publish(action, "Equipped")
+    AutoGear.Say("Equipped " .. action.link .. ".")
+    NS.OnBagsChanged("EQUIP_CONFIRMED")
+    return true
+end
+
+local function VerifyEquip(current)
+    if attempt ~= current or ConfirmEquip() then return end
+    local action = current.action
+    if current.how == "name" and action.canUseBag and AutoGear.GetMode("equip") == "automatic"
+        and not InCombatLockdown() and AutoGear.BagItemLink(action.bag, action.invSlot) == action.link then
+        local score, fallback = AutoGear.NewScorer()
+        local fresh = NS.CompareGear(action.link, score, true)
+        if fallback() then fresh = NS.CompareGear(action.link, score, true) end
+        if fresh and fresh.canUseBag and fresh.slot == action.slot and fresh.worn == action.worn
+            and AutoGear.UseBagItem(action.bag, action.invSlot) then
+            current.how = "use"
+            if ConfirmEquip() then return end
+            C_Timer.After(EQUIP_TIMEOUT, function() VerifyEquip(current) end)
+            return
+        end
+    end
+    attempt = nil
+    MarkFailed(action.link)
+    Publish(action, "Equip could not be verified")
+    NS.OnBagsChanged("EQUIP_UNVERIFIED")
+end
+
+local function RunScan(preview)
+    local mode = AutoGear.GetMode("equip")
+    if attempt then return end
+    if not preview and mode == "off" then Publish(nil, "Bag automation off") return end
+    local action = FindBestUpgrade()
+    if InCombatLockdown() then Publish(action, "Paused in combat") return end
+    if not action then
+        local status = report.pending and "Waiting for item data" or "No eligible bag upgrade"
+        if report["Bind on Equip"] then status = status .. " | Bind on Equip skipped" end
+        Publish(nil, status)
+        return
+    end
+    if preview or mode == "recommend" then Publish(action, "Recommended upgrade") return end
+    if not C_Timer or not C_Timer.After then Publish(action, "Equip verification unavailable") return end
+    local current = { action = action }
+    attempt = current
+    current.how = AutoGear.EquipAction(action)
+    if not current.how then
+        attempt = nil
+        MarkFailed(action.link)
+        Publish(action, "Could not safely equip")
+        NS.OnBagsChanged("EQUIP_UNAVAILABLE")
+        return
+    end
+    if attempt ~= current or ConfirmEquip() then return end
+    Publish(action, "Checking equipment change")
+    C_Timer.After(EQUIP_TIMEOUT, function() VerifyEquip(current) end)
 end
 
 function NS.OnBagsChanged(event)
     if event == "PLAYER_LEVEL_UP" or event == "SPELLS_CHANGED" then
-        failedLinks = {}
-        if AutoGear.ResetSpellbookCache then AutoGear.ResetSpellbookCache() end
-    elseif event == "SKILL_LINES_CHANGED" then
-        -- Fires for every profession skill-up too; only drop the backoff when
-        -- a skill line was actually learned (e.g. a weapon proficiency).
-        if AutoGear.ResetSpellbookCache and AutoGear.ResetSpellbookCache() then failedLinks = {} end
+        NS.ResetFailedLinks()
+        AutoGear.ResetSpellbookCache()
+    elseif event == "SKILL_LINES_CHANGED" and AutoGear.ResetSpellbookCache() then
+        NS.ResetFailedLinks()
+    end
+    if attempt then
+        if event == "PLAYER_EQUIPMENT_CHANGED" then ConfirmEquip() end
+        return
     end
     if scanPending then return end
-    scanPending = true
     if C_Timer and C_Timer.After then
-        C_Timer.After(0.6, RunScan)
-    else
-        RunScan() -- no timer API: run inline (rare on Forever)
+        scanPending = true
+        C_Timer.After(0.6, function()
+            scanPending = false
+            RunScan()
+        end)
     end
 end
 
--- /ag test helper: list what would be equipped, without equipping.
+function NS.OnItemDataReceived(id, success)
+    if success and pendingData[id] then NS.OnBagsChanged("ITEM_DATA_READY") end
+    if success and NS.OnQuestItemData then NS.OnQuestItemData(id) end
+end
+
+function NS.PreviewBags()
+    RunScan(true)
+end
+
 function NS.TestEquip()
     local action = FindBestUpgrade()
     if action then
-        AutoGear.Say("Would equip: " .. action.link .. " (+" .. string.format("%.1f", action.gain) .. ", " .. action.note .. ").")
+        AutoGear.Say(string.format("Would equip: %s (%+.1f, %s)", action.link, action.gain, action.note))
     else
-        AutoGear.Say("No bag upgrades found for the current spec/scale.")
+        AutoGear.Say("No eligible bag upgrade.")
     end
-    AutoGear.Say("  scan: " .. NS.ScanSummary())
-    if not (AutoGearDB and AutoGearDB.equipBinds) and (report.boe or 0) > 0 then
-        AutoGear.Say("  " .. report.boe .. " bind-on-equip item(s) skipped — /ag binds on to include them.")
-    end
+    AutoGear.Say(NS.ScanSummary())
 end
 
 function NS.Test()
