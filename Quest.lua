@@ -144,13 +144,13 @@ function NS.OnQuestItemData()
 end
 
 function NS.TestQuest()
-    if not NS.QuestRewardOpen() then AutoGear.Say("No quest reward choices open.") return end
+    if not NS.QuestRewardOpen() then AutoGear.Reply("No quest reward choices open.") return end
     local best, choices, pending = ScoreChoices()
     for index, entry in ipairs(choices) do
         local action = entry.action
         local reason = entry.reason == "pending" and "Waiting for item data" or entry.reason
         local outcome = action and string.format("%+.1f (%s)", action.gain, action.source) or reason
-        AutoGear.Say(string.format("[%d]%s %s - %s", index, not pending and action == best and best and " BEST" or "",
+        AutoGear.Reply(string.format("[%d]%s %s - %s", index, not pending and action == best and best and " BEST" or "",
             entry.link or "Unknown reward", outcome))
     end
 end

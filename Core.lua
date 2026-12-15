@@ -4,7 +4,8 @@ local ADDON, NS = ...
 
 AutoGear = AutoGear or {}
 local AG = AutoGear
-AG.version = "1.1.6"
+local getMetadata = C_AddOns and C_AddOns.GetAddOnMetadata or GetAddOnMetadata
+AG.version = getMetadata and getMetadata(ADDON, "Version") or "unknown"
 
 -- Forever detection: Interface 16001 (WOW_PROJECT_CAMELOT when defined,
 -- else build number check, mirroring Pawn's VgerCore approach).
@@ -851,9 +852,13 @@ function AG.Score(link)
     return value, source
 end
 
+function AG.Reply(msg)
+    print("|cff7fd4ffAutoGear|r " .. tostring(msg))
+end
+
 function AG.Say(msg)
     if AutoGearDB and not AutoGearDB.verbose then return end
-    print("|cff7fd4ffAutoGear|r " .. tostring(msg))
+    AG.Reply(msg)
 end
 
 -- In-addon debug log: ring buffer in SavedVariables (survives reloads, and
@@ -1049,9 +1054,9 @@ SlashCmdList["AUTOGEAR"] = function(raw)
         if spec then
             AG.SetSpec(spec)
             local label = AutoGearDB.scaleName and NS.Pawn.ScaleLabel(AutoGearDB.scaleName)
-            AutoGear.Say("Gearing for " .. spec.className .. " " .. spec.name .. (label and (" (scale: " .. label .. ")") or "") .. ".")
+            AG.Reply("Gearing for " .. spec.className .. " " .. spec.name .. (label and (" (scale: " .. label .. ")") or "") .. ".")
         else
-            AG.Say("Unknown or ambiguous spec '" .. rest .. "'. Try /ag spec mage frost or /ag spec pal ret.")
+            AG.Reply("Unknown or ambiguous spec '" .. rest .. "'. Try /ag spec mage frost or /ag spec pal ret.")
         end
     elseif cmd == "scale" then
         local arg = (rest or ""):match("^%s*(.-)%s*$")
@@ -1059,65 +1064,65 @@ SlashCmdList["AUTOGEAR"] = function(raw)
             AutoGearDB.scalePinned = false
             local s = NS.Pawn.SuggestScale(AG.GetSpec())
             AG.SetSetting("scaleName", s)
-            AG.Say("Scale set to auto" .. (s and (": " .. NS.Pawn.ScaleLabel(s)) or "."))
+            AG.Reply("Scale set to auto" .. (s and (": " .. NS.Pawn.ScaleLabel(s)) or "."))
         elseif arg:lower() == "list" then
             local scales = NS.Pawn.GetVisibleScales()
             if #scales == 0 then
-                AG.Say("No Pawn scales visible" .. (NS.Pawn.IsAvailable() and "." or " (Pawn not loaded)."))
+                AG.Reply("No Pawn scales visible" .. (NS.Pawn.IsAvailable() and "." or " (Pawn not loaded)."))
             else
                 local labels = {}
                 for _, name in ipairs(scales) do labels[#labels + 1] = NS.Pawn.ScaleLabel(name) end
-                AG.Say("Visible Pawn scales: " .. table.concat(labels, ", "))
+                AG.Reply("Visible Pawn scales: " .. table.concat(labels, ", "))
             end
         elseif not NS.Pawn.IsAvailable() then
             AutoGearDB.scalePinned = true
             AG.SetSetting("scaleName", arg)
-            AG.Say("Pawn not loaded; pinned '" .. arg .. "' to use once it appears.")
+            AG.Reply("Pawn not loaded; pinned '" .. arg .. "' to use once it appears.")
         else
             local name = NS.Pawn.FindScale(arg)
             if not name then
-                AG.Say("Unknown or ambiguous Pawn scale '" .. arg .. "'.")
+                AG.Reply("Unknown or ambiguous Pawn scale '" .. arg .. "'.")
                 local scales = NS.Pawn.GetVisibleScales()
                 if #scales > 0 then
                     local labels = {}
                     for _, n in ipairs(scales) do labels[#labels + 1] = NS.Pawn.ScaleLabel(n) end
-                    AG.Say("Visible: " .. table.concat(labels, ", "))
+                    AG.Reply("Visible: " .. table.concat(labels, ", "))
                 end
             else
                 AutoGearDB.scalePinned = true
                 AG.SetSetting("scaleName", name)
-                AG.Say("Pinned Pawn scale: " .. NS.Pawn.ScaleLabel(name))
+                AG.Reply("Pinned Pawn scale: " .. NS.Pawn.ScaleLabel(name))
             end
         end
     elseif cmd == "quest" or cmd == "equip" then
         local arg = rest:lower()
         if arg == "on" then arg = "automatic" end
         if arg == "off" or arg == "recommend" or arg == "automatic" then AG.SetMode(cmd, arg) end
-        AG.Say((cmd == "quest" and "Quest rewards: " or "Bag upgrades: ") .. AG.GetMode(cmd))
+        AG.Reply((cmd == "quest" and "Quest rewards: " or "Bag upgrades: ") .. AG.GetMode(cmd))
     elseif cmd == "binds" then
         if rest == "on" or rest == "off" then AG.SetSetting("equipBinds", rest == "on") end
-        AG.Say("Bind-on-equip: " .. (AutoGearDB.equipBinds and "ON" or "OFF"))
+        AG.Reply("Bind-on-equip: " .. (AutoGearDB.equipBinds and "ON" or "OFF"))
     elseif cmd == "weapons" then
         if rest == "lock" or rest == "free" then AG.SetSetting("lockWeapons", rest == "lock") end
-        AG.Say("Weapon setup: " .. (AutoGearDB.lockWeapons and "LOCKED" or "FREE"))
+        AG.Reply("Weapon setup: " .. (AutoGearDB.lockWeapons and "LOCKED" or "FREE"))
     elseif cmd == "tools" then
         if rest == "on" or rest == "off" then AG.SetSetting("skipTools", rest == "on") end
-        AG.Say("Skip profession tools: " .. (AutoGearDB.skipTools and "ON" or "OFF"))
+        AG.Reply("Skip profession tools: " .. (AutoGearDB.skipTools and "ON" or "OFF"))
     elseif cmd == "minimap" then
         if rest == "on" or rest == "off" then AG.SetSetting("minimapShown", rest == "on") end
-        AG.Say("Minimap button: " .. (AutoGearDB.minimapShown and "shown" or "hidden"))
+        AG.Reply("Minimap button: " .. (AutoGearDB.minimapShown and "shown" or "hidden"))
     elseif cmd == "pawn" then
-        for _, line in ipairs(NS.Pawn.Diagnose()) do AG.Say(line) end
+        for _, line in ipairs(NS.Pawn.Diagnose()) do AG.Reply(line) end
     elseif cmd == "log" then
         local arg = (rest or ""):match("^%s*(.-)%s*$"):lower()
         if arg == "clear" then
             AutoGearDB.log = {}
-            AG.Say("Log cleared.")
+            AG.Reply("Log cleared.")
         else
             local log = (AutoGearDB and AutoGearDB.log) or {}
-            local n = tonumber(arg) or 15
+            local n = math.max(1, math.floor(tonumber(arg) or 15))
             if #log == 0 then
-                AG.Say("Log is empty.")
+                AG.Reply("Log is empty.")
             else
                 for i = math.max(1, #log - n + 1), #log do
                     print("|cff9fbfffAutoGearLog|r " .. log[i].t .. " " .. log[i].msg)

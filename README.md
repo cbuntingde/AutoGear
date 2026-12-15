@@ -47,6 +47,8 @@ variable after a `/reload` (logout saves it to disk).
 | `/ag log [n\|clear]` | Show the last n internal log lines (default 15) |
 | `/ag test` | Score open quest choices / bags with the current setup |
 
+In bag recommendation mode, chat shows the item link, score change, and reason when the recommendation changes. Disable chat notifications for a quieter experience. Slash commands still show their replies.
+
 ## Per-character settings
 
 Every setting is stored per character: spec, Pawn scale, every toggle, the

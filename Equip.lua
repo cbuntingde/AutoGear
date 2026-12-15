@@ -152,7 +152,7 @@ function NS.CompareGear(link, score, forBag)
 
     local main, off = Worn(16), Worn(17)
     local mainType = main and InvTypeOf(main)
-    if main and not mainType then return nil, "pending" end
+    if main and not mainType then return nil, "pending", main end
     local mainIs2H = mainType == "INVTYPE_2HWEAPON"
     local hasShield = off and InvTypeOf(off) == "INVTYPE_SHIELD"
     if invType == "INVTYPE_2HWEAPON" then
@@ -186,10 +186,10 @@ function NS.CompareGear(link, score, forBag)
     for _, slot in ipairs(slots) do
         local worn = Worn(slot)
         local current = WornScore(worn, score)
-        if current == nil then return nil, "pending" end
+        if current == nil then return nil, "pending", worn end
         if invType == "INVTYPE_2HWEAPON" and off then
             local offScore = WornScore(off, score)
-            if offScore == nil then return nil, "pending" end
+            if offScore == nil then return nil, "pending", off end
             current = current + offScore
         end
         local tier = AutoGear.ArmorSubclassOf(link)
@@ -223,16 +223,17 @@ local function FindBestUpgrade()
         local best, seen, candidates = nil, {}, {}
         AutoGear.EachBagSlot(function(bag, slot, link)
             seen[link] = (seen[link] or 0) + 1
-            local action, reason
+            local action, reason, missingLink
             if IsFailed(link) then reason = "Retry cooldown"
-            else action, reason = NS.CompareGear(link, score, true) end
+            else action, reason, missingLink = NS.CompareGear(link, score, true) end
             if action then
                 action.bag, action.invSlot = bag, slot
                 candidates[#candidates + 1] = action
             else
                 report[reason] = (report[reason] or 0) + 1
                 if reason == "pending" then
-                    local id = ItemIDOf(link) or tonumber(link:match("item:(%d+)"))
+                    local dependency = missingLink or link
+                    local id = ItemIDOf(dependency) or tonumber(dependency:match("item:(%d+)"))
                     if id then pendingData[id] = true end
                 end
             end
@@ -264,6 +265,7 @@ end
 
 local scanPending, attempt, lastStatus
 local lastIdleLog = 0
+local announcedUpgrade
 
 local function Publish(action, status)
     NS.BagRecommendation, NS.BagStatus = action, status
@@ -323,16 +325,27 @@ end
 local function RunScan(preview)
     local mode = AutoGear.GetMode("equip")
     if attempt then return end
+    if mode ~= "recommend" then announcedUpgrade = nil end
     if not preview and mode == "off" then Publish(nil, "Bag automation off") return end
     local action = FindBestUpgrade()
     if InCombatLockdown() then Publish(action, "Paused in combat") return end
     if not action then
+        if not report.pending then announcedUpgrade = nil end
         local status = report.pending and "Waiting for item data" or "No eligible bag upgrade"
         if report["Bind on Equip"] then status = status .. " | Bind on Equip skipped" end
         Publish(nil, status)
         return
     end
-    if preview or mode == "recommend" then Publish(action, "Recommended upgrade") return end
+    if preview or mode == "recommend" then
+        if not preview and AutoGearDB.verbose and (not announcedUpgrade
+            or announcedUpgrade.link ~= action.link or announcedUpgrade.slot ~= action.slot
+            or announcedUpgrade.worn ~= action.worn or announcedUpgrade.gain ~= action.gain) then
+            AutoGear.Say(string.format("Recommended upgrade: %s (%+.1f, %s).", action.link, action.gain, action.note))
+            announcedUpgrade = action
+        end
+        Publish(action, "Recommended upgrade")
+        return
+    end
     if not C_Timer or not C_Timer.After then Publish(action, "Equip verification unavailable") return end
     local current = { action = action }
     attempt = current
@@ -382,11 +395,11 @@ end
 function NS.TestEquip()
     local action = FindBestUpgrade()
     if action then
-        AutoGear.Say(string.format("Would equip: %s (%+.1f, %s)", action.link, action.gain, action.note))
+        AutoGear.Reply(string.format("Would equip: %s (%+.1f, %s)", action.link, action.gain, action.note))
     else
-        AutoGear.Say("No eligible bag upgrade.")
+        AutoGear.Reply("No eligible bag upgrade.")
     end
-    AutoGear.Say(NS.ScanSummary())
+    AutoGear.Reply(NS.ScanSummary())
 end
 
 function NS.Test()
