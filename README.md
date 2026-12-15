@@ -101,9 +101,9 @@ AutoGearDB = {
 - If the client silently refuses an equip (unique-equipped second ring,
   proficiency, level), only that item link is backed off, escalating on each
   further refusal: 2 minutes, 4, 8, up to 30 minutes. A one-off refusal clears
-  quickly; an item that is genuinely unusable stops being retried. Training a
-  skill or leveling resets the backoff. Other upgrades keep being evaluated.
-  A successful equip is checked against the destination slot.
+  quickly; an item that is genuinely unusable ends up retried only every 30
+  minutes. Training a skill or leveling resets the backoff. Other upgrades keep
+  being evaluated. A successful equip is checked against the destination slot.
 
 The addon compartment button, the minimap button (left-click), or `/ag`
 opens the options panel, which is also listed under Interface > AddOns.
@@ -146,7 +146,9 @@ Right-click the minimap button to run `/ag test`; drag it to reposition.
    for warriors/paladins), a worn piece still on the lighter tier is replaced
    by any top-tier piece in the bags, even one with a lower raw score, so the
    5% all-matching-set bonus is restored instead of waiting for a lucky drop.
-   The equip message and `/ag log` mark these as `slot N, tier`.
+   The options panel, recommend-mode chat and `/ag test` label these as
+   `Armor tier upgrade`; the automatic equip message and `/ag log` show only
+   the item link.
 4. Quest: highest eligible gain over worn gear wins. If any choice is still
    waiting for item data after a short wait or there is no eligible upgrade,
    the choice stays manual. Gear above the character's current level stays

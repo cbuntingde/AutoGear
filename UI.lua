@@ -125,7 +125,13 @@ local function ItemTile(parent, title, x, y)
         if link then itemName, _, quality, _, _, _, _, _, _, texture = AG.GetItemInfo(link) end
         local colors = quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
         border:SetColorTexture(colors and colors.r or 0.42, colors and colors.g or 0.36, colors and colors.b or 0.24)
-        icon:SetTexture(texture or (link and 134400 or [[InterfacePaperDollUI-Backpack-EmptySlot]]))
+        if texture then
+            icon:SetTexture(texture)
+        elseif link then
+            icon:SetTexture([[Interface\Icons\INV_Misc_QuestionMark]])
+        else
+            icon:SetTexture(nil)
+        end
         name:SetText(itemName or (link and "Item data loading" or "Empty slot"))
         Tooltip(tile, link)
     end
@@ -337,7 +343,7 @@ function NS.UI.Init()
     local icon = panel:CreateTexture(nil, "ARTWORK")
     icon:SetPoint("TOPLEFT", 20, -35)
     icon:SetSize(44, 44)
-    icon:SetTexture([[InterfaceAddOnsAutoGearMediaAutoGearIcon]])
+    icon:SetTexture([[Interface\AddOns\AutoGear\Media\AutoGearIcon]])
     header = Label(panel, "", 76, -38, "GameFontNormalLarge", gold, 397)
     sourceLabel = Label(panel, "", 76, -61, "GameFontHighlightSmall", muted, 397)
     sourceLabel:SetMaxLines(1)

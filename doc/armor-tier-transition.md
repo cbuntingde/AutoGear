@@ -1,86 +1,78 @@
 # Armor tier transition: swapping into the class's top armor type
 
-Status: implemented in 1.1.5 (tier rule in `Equip.lua`'s single-slot branch,
-helpers in `Core.lua`; the in-game checks below are still outstanding).
+Status: implemented in 1.1.5. The rule, the reason label and the offline
+checks below are in place. The in-game checks are still outstanding, and the
+5% set-bonus assumption the design rests on is still unverified.
 
 ## Question
 
-Warriors and paladins wear mail until plate is trained (level 40), hunters
-and shamans wear leather until mail (level 40), and every other class is
-fixed. When the training happens, can AutoGear guarantee that the *proper*
-armor ends up equipped, not just that heavier armor becomes allowed?
+Warriors and paladins wear mail until plate is trained (level 40); hunters
+and shamans wear leather until mail (level 40); every other class is fixed.
+When the training happens, can AutoGear guarantee that the *proper* armor
+ends up equipped, not just that heavier armor becomes allowed?
 
-## What already works (as of 1.1.4)
+## What is implemented
 
-- The armor gate is authoritative and shared by both paths
-  (`Core.lua:112-169`, used at `Equip.lua:172` and `Quest.lua:24`). It reads
-  the trained proficiency passives from the spellbook, with the class/level
-  table (`ARMOR_LEVEL`) as fallback when the passives are not readable.
-- Transitions are detected: `SPELLS_CHANGED` (training) and
-  `PLAYER_LEVEL_UP` both rescan and reset caches (`Core.lua:750,770`,
-  `Equip.lua:297`). Training mail/plate unblocks the heavier pieces on the
-  next scan without a reload.
-- Lighter-tier *candidates* are never equipped while a heavier tier is
-  available, which is what preserves the 5% primary-stat set bonus that
-  Forever grants only when every armor piece matches the class's type
-  (the assumption this design rests on; stated in README, not verified
-  offline).
-- Quest rewards already restrict scoring to the top tier, so a choice
-  between mail and plate at 40 only considers plate.
+`Core.lua`:
 
-## Gap
+- `AG.ArmorSubclassOf(link)` returns the armor tier (1 cloth .. 4 plate), or
+  nil for anything that is not tiered armor: weapons, shields, relics, misc
+  armor such as rings and trinkets.
+- `AG.BestArmorSubclass()` returns the heaviest tier the character may wear
+  right now: trained proficiency passives first, then the class/level table
+  `ARMOR_LEVEL` (mail at 40 for hunters and shamans, plate at 40 for paladins
+  and warriors) when the passives are not readable.
+- `AG.CanUseArmor(link)` rejects any candidate below that tier, so a lighter
+  piece is never equipped while a heavier tier is available. Cloaks are
+  exempt from the tier gate.
 
-The gate only filters candidates. It does not force worn lighter pieces out:
+`Equip.lua`:
 
-- Worn gear is scored by `AutoGear.Score` regardless of tier
-  (`Equip.lua:78-83`), and a single-slot armor comparison is plain
-  `cand > eq` (`Equip.lua:231`). After training plate, a well-itemized mail
-  chest still beats a poor plate chest, so the character can stay in a mixed
-  set indefinitely and forfeit the 5% bonus.
-- The bonus is not part of the score, so no score comparison can represent
-  "one mixed piece costs 5% of your primary stat".
+- `NS.CompareGear` detects the transition. When the candidate is top tier and
+  the worn piece in that slot is a *lighter* armor subclass, the candidate
+  counts as an improvement even when its raw score is lower. The action keeps
+  the true (possibly negative) `gain` and carries
+  `note = "Armor tier upgrade"`; ordinary upgrades carry `"Higher gear score"`.
+- Among several top-tier candidates the highest score still wins, so the rule
+  only changes the case where the worn piece is on the lighter tier.
+- `SPELLS_CHANGED` and `PLAYER_LEVEL_UP` reset the proficiency caches and the
+  refused-equip backoff, so training unblocks the swap on the next scan
+  without a reload.
 
-## Proposed fix (small)
+## Where the reason is visible
 
-1. Expose the tier helpers from Core: `AG.ArmorSubclassOf(link)` (armor
-   class only, 1-4) and a no-argument `AG.BestArmorSubclass()` wrapper.
-2. In `FindBestUpgrade`'s single-slot armor branch (`Equip.lua:231`), when
-   the candidate is top tier and the worn item in that slot is a *lighter*
-   armor subclass, treat the worn score as `-1` (empty) for comparison
-   purposes. Among several top-tier candidates the highest score still
-   wins, so behavior is unchanged except that a tier transition always
-   resolves.
-3. Count these swaps separately (`report.armor`, plus a `tier=` note or log
-   line like `via tier upgrade: mail -> plate`) so `/ag test` and `/ag log`
-   explain why a lower-scored item was equipped.
-4. Leave everything else alone: cloaks, shields, off-hand, fingers,
-   trinkets, and weapons are not tiered and keep their current rules.
+`Armor tier upgrade` appears in the options panel, in recommend-mode chat and
+in `/ag test`. The automatic equip message (`Equipped <link>.`) and the
+`/ag log` entry (`Bags: Equipped - <link>`) show the item link only, so a
+tier swap is not distinguishable there from a plain score upgrade.
 
-Not doing: buying or training proficiencies, equipping lighter tier for
-better raw stats, or changing the quest gate (already top-tier only).
+## Edge cases kept
 
-## Edge cases to keep
+- Worn slot empty: unchanged.
+- No top-tier piece in the bags: nothing happens until one drops or is looted;
+  the rescan on loot picks it up.
+- Top tier vs top tier: the higher score still wins.
+- Cloaks, shields, relics, rings, trinkets and weapons are not tiered and keep
+  their own rules.
+- Spellbook unreadable: `ARMOR_LEVEL` treats 40 as the unlock, so a ding-40
+  can attempt the swap before the trainer visit. The refused-equip backoff
+  covers the refusal, and `SPELLS_CHANGED` clears it once the passive is
+  actually learned.
 
-- Worn slot empty: unchanged (`-1`).
-- No plate/mail in bags when the tier unlocks: nothing happens until a
-  piece drops or is looted; the rescan on loot will pick it.
-- Plateau: a level-40 warrior with only mail in bags keeps mail; the rule
-  only fires when a top-tier candidate exists.
-- Spellbook unreadable: the `ARMOR_LEVEL` fallback already treats 40 as the
-  unlock, so ding 40 can attempt the swap before the trainer visit; the
-  refused-equip backoff (1.1.4) covers the failure, and `SPELLS_CHANGED`
-  clears it once the passive is actually learned.
+## Verification
 
-## Verification plan
+Offline (lua5.1 against a stubbed client API; the harness is a scratch tool
+and is not shipped in this repo):
 
-- Offline harnesses (lua5.1, stubbed API like `test_core.lua`):
-  - mail worn, plate candidate with lower score -> plate chosen;
-  - plate worn, mail candidate -> never chosen (gate already blocks);
-  - top tier vs top tier -> higher score still wins;
-  - cloaks/shields unaffected.
-- In game: on a level-40 warrior/paladin (or hunter/shaman) with a mail
-  (leather) piece worn and a plate (mail) piece in bags, run `/ag test`,
-  learn the passive, confirm the rescan equips the heavier piece, and check
-  `/ag log` shows the tier reason.
-- Confirm the 5% set-bonus claim in game before relying on it; if Forever
-  changed this rule, the tier-priority rule should be revisited.
+- leather worn plus a lower-scored mail candidate at 40: the mail piece is
+  chosen, labelled `Armor tier upgrade`, with the true negative gain;
+- no upgrade when the worn item is better and on the same tier;
+- cloaks, shields, tools and locked slots unaffected.
+
+Still owed in game:
+
+- on a level-40 warrior/paladin (or hunter/shaman) with a lighter piece worn
+  and a top-tier piece in the bags, run `/ag test` before and after learning
+  the passive, then confirm the rescan equips the heavier piece;
+- confirm the 5% all-matching-set armor bonus. If Forever does not grant it,
+  both the top-tier-only gate and this transition rule should be revisited.
