@@ -384,7 +384,7 @@ function AG.EachBagSlot(fn)
 end
 
 -- Saved variables.
-local DEFAULTS = { specKey = nil, scaleName = nil, autoQuest = true, autoEquip = true, equipBinds = false, verbose = true, lockWeapons = true, skipTools = true, minimapShown = true, minimapAngle = 220 }
+local DEFAULTS = { specKey = nil, scaleName = nil, autoQuest = true, autoEquip = true, equipBinds = false, verbose = true, lockWeapons = true, skipTools = true, toolHold = true, minimapShown = true, minimapAngle = 220 }
 local function ApplyDefaults(db)
     for k, v in pairs(DEFAULTS) do
         if db[k] == nil then db[k] = v end
@@ -400,7 +400,7 @@ end
 local SETTING_KEYS = {
     "questMode", "equipMode", "lockedSlots",
     "specKey", "scaleName", "scalePinned", "autoQuest", "autoEquip", "equipBinds",
-    "verbose", "lockWeapons", "skipTools", "minimapShown", "minimapAngle", "log",
+    "verbose", "lockWeapons", "skipTools", "toolHold", "minimapShown", "minimapAngle", "log",
 }
 
 local DB_SCHEMA = 3
@@ -898,6 +898,7 @@ function AG.Status()
     print("  Pawn: " .. pawn .. "  Scale: " .. tostring(scale or "auto"))
     print("  Quest rewards: " .. AG.GetMode("quest") .. "  Bag upgrades: " .. AG.GetMode("equip") .. "  BoE: " .. (AutoGearDB and AutoGearDB.equipBinds and "ON" or "OFF"))
     print("  Weapon setup: " .. (AutoGearDB and AutoGearDB.lockWeapons == false and "FREE (2H can replace 1H+off-hand)" or "LOCKED") .. "  Skip tools: " .. (AutoGearDB and AutoGearDB.skipTools == false and "OFF" or "ON"))
+    print("  Keep worn tools equipped: " .. (AutoGearDB and AutoGearDB.toolHold == false and "OFF" or "ON"))
 end
 
 -- Event routing.
@@ -1034,6 +1035,7 @@ local function Help()
     print("  /ag binds on|off — also auto-equip bind-on-equip (default off)")
     print("  /ag weapons lock|free — keep 1H+off-hand vs 2H setup (default lock)")
     print("  /ag tools on|off — never auto-equip skinning/fishing/etc. tools (default on)")
+    print("  /ag toolhold on|off — keep a worn fishing pole/tool equipped (default on)")
     print("  /ag minimap on|off — show the minimap button (default on)")
     print("  /ag pawn — diagnose Pawn detection step by step")
     print("  /ag log [n|clear] — show the last n internal log lines (default 15)")
@@ -1108,6 +1110,9 @@ SlashCmdList["AUTOGEAR"] = function(raw)
     elseif cmd == "tools" then
         if rest == "on" or rest == "off" then AG.SetSetting("skipTools", rest == "on") end
         AG.Reply("Skip profession tools: " .. (AutoGearDB.skipTools and "ON" or "OFF"))
+    elseif cmd == "toolhold" then
+        if rest == "on" or rest == "off" then AG.SetSetting("toolHold", rest == "on") end
+        AG.Reply("Keep worn tools equipped: " .. (AutoGearDB.toolHold and "ON" or "OFF"))
     elseif cmd == "minimap" then
         if rest == "on" or rest == "off" then AG.SetSetting("minimapShown", rest == "on") end
         AG.Reply("Minimap button: " .. (AutoGearDB.minimapShown and "shown" or "hidden"))

@@ -43,9 +43,14 @@ local function IsProfessionTool(link)
     end
     return false
 end
+NS.IsProfessionTool = IsProfessionTool
 
 local function SkipTools()
     return not (AutoGearDB and AutoGearDB.skipTools == false)
+end
+
+local function ToolHold()
+    return not (AutoGearDB and AutoGearDB.toolHold == false)
 end
 
 -- Weapon-setup lock: with a 1H + off-hand (e.g. weapon + shield) equipped,
@@ -153,6 +158,12 @@ function NS.CompareGear(link, score, forBag)
     local main, off = Worn(16), Worn(17)
     local mainType = main and InvTypeOf(main)
     if main and not mainType then return nil, "pending", main end
+    -- A worn tool (fishing pole etc.) is not a combat weapon: leave the
+    -- weapon slots alone until the player swaps it out.
+    if ToolHold() and (slots[1] == 16 or slots[1] == 17)
+        and ((main and IsProfessionTool(main)) or (off and IsProfessionTool(off))) then
+        return nil, "Profession tool equipped"
+    end
     local mainIs2H = mainType == "INVTYPE_2HWEAPON"
     local hasShield = off and InvTypeOf(off) == "INVTYPE_SHIELD"
     if invType == "INVTYPE_2HWEAPON" then

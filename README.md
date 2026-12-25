@@ -42,6 +42,7 @@ variable after a `/reload` (logout saves it to disk).
 | `/ag binds on\|off` | Also auto-equip bind-on-equip (default OFF) |
 | `/ag weapons lock\|free` | Keep 1H+shield vs 2H setup (default lock) |
 | `/ag tools on\|off` | Never auto-equip skinning/fishing/etc. tools (default ON) |
+| `/ag toolhold on\|off` | Keep a worn fishing pole/tool equipped instead of swapping weapons back (default ON) |
 | `/ag minimap on\|off` | Show the minimap button (default ON) |
 | `/ag pawn` | Diagnose Pawn detection step by step |
 | `/ag log [n\|clear]` | Show the last n internal log lines (default 15) |
@@ -64,7 +65,7 @@ those profiles into the full-name key once, preferring a profile whose spec
 matches the character's class and deleting the merged duplicates.
 
 The first time a character is seen, its shared toggles (quest/equip/BoE/
-weapons/tools/minimap/chat) are copied from another character of the same
+weapons/tools/tool hold/minimap/chat) are copied from another character of the same
 class if one exists; the spec and scale are matched fresh for the new
 character.
 
@@ -165,6 +166,11 @@ Right-click the minimap button to run `/ag test`; drag it to reposition.
    replace a shield already worn next to a one-hand weapon. Auto-equip and the
    quest picker never start a sword-and-board setup, and never give a shield to
    a dual-wielding or 2H character.
+9. A worn profession tool (fishing pole, skinning knife, …) is left alone
+   unless `/ag toolhold off`: while one is in a weapon slot, weapon candidates
+   are skipped with the reason `Profession tool equipped`, so the stowed
+   weapon is not swapped back mid-fishing. Armor, jewelry and quest picks keep
+   working, and normal weapon upgrades resume as soon as the tool is removed.
 
 ## Limitations
 

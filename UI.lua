@@ -245,6 +245,7 @@ local function BuildSettings(page)
     Setting("lockWeapons", "Lock weapon setup", 0, -208)
     Setting("skipTools", "Skip profession tools", 224, -208)
     Setting("equipBinds", "Allow Bind-on-Equip items", 0, -239)
+    Setting("toolHold", "Keep worn tools equipped", 224, -239)
     Label(content, "Equipping can bind an item to this character.", 28, -267, "GameFontHighlightSmall", muted)
     Label(content, "Protected slots", 0, -297, "GameFontNormal", gold)
     for i, entry in ipairs(slots) do
