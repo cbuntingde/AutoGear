@@ -22,7 +22,7 @@ Close WoW first. The bundle builder reads both addons from the collection root, 
 python tools/build_preview.py --replace
 ```
 
-This writes `dist/AutoGear-1.5.0-LibForeverGear-0.2.2.zip` (current local build on Windows with Python 3.14.7 / zlib-ng 1.3.1: 29 files, 983,713 bytes, SHA-256 `faa1eb6a6dc853110ed07064bdc5730a20223be234b18b022f45f43c8938fe61`). The archive's uncompressed file list and bytes are verified by the script and are identical across platforms, but the compressed ZIP size and SHA-256 depend on the Python/zlib build that writes it (CI on Linux with Python 3.15.3 produces the same 29 files with a different compressed SHA-256, recorded in [STATUS.md](../STATUS.md)). The script:
+This writes `dist/AutoGear-1.5.0-LibForeverGear-0.2.2.zip` (current local build on Windows with Python 3.14.7 / zlib-ng 1.3.1: 29 files, 983,713 bytes, SHA-256 `faa1eb6a6dc853110ed07064bdc5730a20223be234b18b022f45f43c8938fe61`). The archive's uncompressed file list and bytes are verified by the script and are identical across platforms, but the compressed ZIP size and SHA-256 depend on the Python/zlib build that writes it (CI on Linux with Python 3.15.3 verifies the same 29 files in a 1,009,469-byte archive with a different compressed SHA-256, recorded in [STATUS.md](../STATUS.md)). The script:
 
 - parses both TOCs, requires a `major.minor.patch` version and validates every manifest path (relative, inside the addon directory, allowed suffix `.lua`/`.toc`/`.xml`/`.tga`);
 - requires `AutoGear_Camelot.toc` to be byte-identical to `AutoGear.toc`;

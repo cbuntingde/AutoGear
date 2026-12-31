@@ -54,7 +54,7 @@ No functional difference exists in the installed Lua (only line endings), but by
 | Description | Quest reward and bag upgrade recommendations for World of Warcraft: Forever 1.60.1 (Interface 16001), scored live by LibForeverGear, with optional Pawn comparison. |
 | Topics | `addon`, `gear-optimizer`, `interface-16001`, `lua`, `lua51`, `pawn`, `world-of-warcraft`, `wow-addon`, `wow-forever` |
 | Homepage | not set |
-| Commits | `d2488fb` (1.5.0 hardening), `4daf26d` (documentation baseline) |
+| Commits | `d2488fb` (1.5.0 hardening), `4daf26d` (documentation baseline), `56300bc` (repository metadata and CI record) |
 | Releases / tags | None published. When one is requested, attach the runtime bundle as a pre-release while in-game validation is pending. |
 | CI workflow | `.github/workflows/validate.yml` ("Validate addon"), `contents: read`, no secrets |
 
@@ -62,7 +62,10 @@ No functional difference exists in the installed Lua (only line endings), but by
 
 | Run | Commit | Result |
 | --- | --- | --- |
-| [`52979492136`](https://github.com/cbuntingde/AutoGear/actions/runs/52979492136) | `4daf26d` | Pass — syntax 8/8 files; 41 / 20 / 16 / 345 checks (ForeverAuction cross-consumer block skipped as documented); bundle 29 files verified, Linux Python 3.15.3 compressed SHA-256 `533a210fb4e291b0de9b10650179aa8beed2e6856b826f19abbdde0b810450af` (uncompressed payload identical to the local Windows build `faa1eb6a…`; compressed hashes differ because of the platform zlib) |
+| [`52979693361`](https://github.com/cbuntingde/AutoGear/actions/runs/52979693361) | `56300bc` | Pass — syntax 8/8 files; 41 / 20 / 16 / 345 checks (ForeverAuction cross-consumer block skipped as documented); 29,382 parity checks; bundle 29 files, 1,009,469 bytes verified, Linux Python 3.15.3 compressed SHA-256 `533a210fb4e291b0de9b10650179aa8beed2e6856b826f19abbdde0b810450af` |
+| [`52979492136`](https://github.com/cbuntingde/AutoGear/actions/runs/52979492136) | `4daf26d` | Pass — same suite results and bundle hash as the run above |
+
+The uncompressed payload of the CI bundle is identical to the local Windows build (same 29 files, verified by the builder on both), but the compressed archive differs because deflate output depends on the Python/zlib build: local Windows Python 3.14.7 (zlib-ng 1.3.1) gives 983,713 bytes and SHA-256 `faa1eb6a6dc853110ed07064bdc5730a20223be234b18b022f45f43c8938fe61`.
 
 ## Pending work and blockers
 
