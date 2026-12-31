@@ -1,6 +1,5 @@
 -- AutoGear PawnBridge.lua: safe bridge to Pawn scoring.
--- Pawn is the source of truth when present. Every Pawn call is guarded so the
--- addon keeps working (with built-in weights) when Pawn is missing/disabled.
+-- Pawn is an optional manual comparison provider, never automatic authority.
 local ADDON, NS = ...
 
 local bridge = {}
@@ -14,7 +13,9 @@ local CLASS_IDS = {
 }
 
 function bridge.IsAvailable()
-    return type(PawnIsReady) == "function" and PawnIsReady()
+    if type(PawnIsReady)~="function" then return false end
+    local ok, ready=pcall(PawnIsReady)
+    return ok and (not AutoGear or AutoGear.Accessible(ready)) and ready==true
         and type(PawnGetItemData) == "function"
         and type(PawnGetSingleValueFromItem) == "function"
         and type(PawnCommon) == "table" and type(PawnCommon.Scales) == "table"
@@ -58,7 +59,7 @@ function bridge.Score(itemLink, scaleName)
     local ok, item = pcall(PawnGetItemData, itemLink)
     if not ok or not item then return nil end
     local ok2, value = pcall(PawnGetSingleValueFromItem, item, scaleName)
-    if not ok2 or type(value) ~= "number" then return nil end
+    if not ok2 or not AutoGear.Accessible(value) or type(value) ~= "number" or value~=value or math.abs(value)==math.huge then return nil end
     return value
 end
 

@@ -10,8 +10,32 @@ AG.version = getMetadata and getMetadata(ADDON, "Version") or "unknown"
 -- Forever detection: Interface 16001 (WOW_PROJECT_CAMELOT when defined,
 -- else build number check, mirroring Pawn's VgerCore approach).
 local _, _, _, interface = GetBuildInfo()
-AG.isForever = (WOW_PROJECT_ID ~= nil and WOW_PROJECT_CAMELOT ~= nil and WOW_PROJECT_ID == WOW_PROJECT_CAMELOT)
-    or (type(interface) == "number" and interface >= 16000 and interface < 20000)
+AG.isForever = interface == 16001
+
+-- A successful API call can still return an inaccessible/secret value.
+function AG.Accessible(value)
+    if type(issecretvalue) == "function" and issecretvalue(value) then return false end
+    if type(canaccessvalue) == "function" and not canaccessvalue(value) then return false end
+    return true
+end
+function AG.SafeCall(fn, ...)
+    if type(fn) ~= "function" then return nil end
+    local function pack(...) return {n=select("#", ...), ...} end
+    local results = pack(pcall(fn, ...))
+    if not results[1] then return nil end
+    for i=2,results.n do if not AG.Accessible(results[i]) then return nil end end
+    return unpack(results, 2, results.n)
+end
+function AG.PlayerClass() return select(2, AG.SafeCall(UnitClass, "player")) end
+function AG.PlayerLevel() return AG.SafeCall(UnitLevel, "player") end
+function AG.InCombat() return AG.SafeCall(InCombatLockdown) ~= false end
+function AG.ReadWorn(slot)
+    if type(GetInventoryItemLink)~="function" then return nil,false end
+    local ok,link=pcall(GetInventoryItemLink,"player",slot)
+    if not ok or not AG.Accessible(link) or (link~=nil and type(link)~="string") then return nil,false end
+    return link,true
+end
+function AG.Worn(slot) return (AG.ReadWorn(slot)) end
 
 -- Compat: prefer C_ namespaces, fall back to globals.
 local C_Item = C_Item
@@ -30,21 +54,31 @@ local INFO_FIELDS = {
 function AG.GetItemInfo(link)
     local fn = (C_Item and C_Item.GetItemInfo) or GetItemInfo
     if not fn then return nil end
-    local values = { fn(link) }
+    if not AG.Accessible(link) then return nil end
+    local values = { AG.SafeCall(fn, link) }
     if #values == 1 and type(values[1]) == "table" then
         local info = values[1]
         local out = {}
-        for i, key in ipairs(INFO_FIELDS) do out[i] = info[key] end
+        for i, key in ipairs(INFO_FIELDS) do if not AG.Accessible(info[key]) then return nil end; out[i] = info[key] end
         return unpack(out, 1, #INFO_FIELDS)
     end
-    return unpack(values)
+    return unpack(values,1,#INFO_FIELDS)
 end
 
+local instantCache, instantCount={},0
+function AG.ClearItemCache() instantCache,instantCount={},0 end
 function AG.GetItemInfoInstant(link)
+    if not AG.Accessible(link) or (type(link)~="string" and type(link)~="number") then return nil end
+    local cached=instantCache[link]
+    if cached then return unpack(cached,1,7) end
     if C_Item and C_Item.GetItemInfoInstant then
-        return C_Item.GetItemInfoInstant(link)
+        local results={AG.SafeCall(C_Item.GetItemInfoInstant,link)}
+        if type(results[1])=="number" and type(results[4])=="string" and type(results[6])=="number" and type(results[7])=="number" then
+            if instantCount>=512 then AG.ClearItemCache() end
+            instantCache[link]=results; instantCount=instantCount+1
+        end
+        return unpack(results,1,7)
     end
-    return nil
 end
 
 -- Equip location string (INVTYPE_*) from the instant cache, falling back to
@@ -66,9 +100,9 @@ end
 local SHIELD_CLASSES = { WARRIOR = true, PALADIN = true, SHAMAN = true }
 function AG.CanUseShieldSetup()
     if type(UnitClass) ~= "function" then return false end
-    local _, class = UnitClass("player")
+    local class = AG.PlayerClass()
     if not (class and SHIELD_CLASSES[class]) then return false end
-    local main, off = GetInventoryItemLink("player", 16), GetInventoryItemLink("player", 17)
+    local main, off = AG.Worn(16), AG.Worn(17)
     if not (main and off) then return false end
     local mainType = AG.InvTypeOf(main)
     return (mainType == "INVTYPE_WEAPON" or mainType == "INVTYPE_WEAPONMAINHAND")
@@ -81,12 +115,11 @@ end
 -- an equipment gate: on Forever it reports false for ordinary gear.
 function AG.IsEquippable(link)
     local fn = (C_Item and C_Item.IsEquippableItem) or IsEquippableItem
-    if not fn then return true end
+    if not fn then return nil end
     local id = AG.GetItemInfoInstant(link)
-    local ok, result = pcall(fn, id or link)
-    if not ok then ok, result = pcall(fn, link) end
-    if not ok or result == nil then return true end
-    return result
+    local result = AG.SafeCall(fn, id or link)
+    if result == nil then result = AG.SafeCall(fn, link) end
+    if type(result) == "boolean" then return result end
 end
 
 -- Item class and subclass (LE_ITEM_CLASS_*, LE_ITEM_ARMOR_*) from the instant
@@ -100,30 +133,25 @@ function AG.ItemClassOf(link)
     return nil, nil
 end
 
--- Armor gate. IsEquippableItem passes armor a class was never trained for on
--- Forever, and every class may still wear the lighter tiers. AutoGear only
--- equips the heaviest type the character can currently wear: plate for
--- warriors/paladins at 40, mail for hunters/shamans at 40, leather for
--- druids/rogues, cloth for priests/mages/warlocks. Lighter tiers are not
--- upgrades once the heavier one is available — Forever's 5% primary-stat
--- bonus only applies when the whole set matches the class's armor type.
--- The spellbook knows exactly which passives this character has trained
--- (mail and plate still come from the trainer at 40 on Forever); the
--- class/level table mirrors those trainer requirements when it cannot answer.
-local ARMOR_SKILL = { [1] = "Cloth", [2] = "Leather", [3] = "Mail", [4] = "Plate Mail" }
-local ARMOR_LEVEL = {
-    [2] = { DRUID = 1, HUNTER = 1, PALADIN = 1, ROGUE = 1, SHAMAN = 1, WARRIOR = 1 },
-    [3] = { HUNTER = 40, PALADIN = 1, SHAMAN = 40, WARRIOR = 1 },
-    [4] = { PALADIN = 40, WARRIOR = 40 },
+-- Armor proficiency: guaranteed starting tier plus a trained level-40 unlock.
+-- Never infer training merely from level or from a readable Cloth passive.
+-- IDs are locale-independent; names cover older spellbook wrappers.
+local START_ARMOR = { WARRIOR = 3, PALADIN = 3, HUNTER = 2, SHAMAN = 2,
+    DRUID = 2, ROGUE = 2, PRIEST = 1, MAGE = 1, WARLOCK = 1 }
+local ARMOR_UNLOCK = {
+    WARRIOR = { tier = 4, spell = 750, name = "Plate Mail", skill = 293 },
+    PALADIN = { tier = 4, spell = 750, name = "Plate Mail", skill = 293 },
+    HUNTER = { tier = 3, spell = 8737, name = "Mail", skill = 413 },
+    SHAMAN = { tier = 3, spell = 8737, name = "Mail", skill = 413 },
 }
+local ARMOR_LABELS = { "Cloth", "Leather", "Mail", "Plate" }
 
 local function SpellbookKnows(name)
     local find = C_SpellBook and C_SpellBook.FindSpellBookSlotForSpell
     if type(find) ~= "function" then return nil end
     -- includeHidden/includeOffSpec so replaced or off-spec passives still count
     -- (a proficiency trained in another spec is still a proficiency).
-    local ok, slot = pcall(find, name, true, true, false, true)
-    if not ok then return nil end
+    local slot = AG.SafeCall(find, name, true, true, false, true)
     return slot ~= nil and slot ~= 0
 end
 
@@ -134,21 +162,34 @@ local function SpellbookKnowsAny(names)
     return false
 end
 
--- Highest armor subclass this character may wear right now. "Cloth" is the
--- canary for readable proficiency passives; when they are visible they are
--- authoritative (a missing passive means "not trained yet"), and the
--- class/level table is only the fallback.
+-- A positive learned spell/skill or an already worn piece proves training.
+-- If the client cannot answer, keep the lower tier instead of guessing.
 local function BestArmorSubclass(class, level)
-    local best = 1
-    if SpellbookKnows("Cloth") == true then
-        for subclass = 2, 4 do
-            if SpellbookKnows(ARMOR_SKILL[subclass]) == true then best = subclass end
-        end
-        return best
+    local best = START_ARMOR[class]
+    if not best then return nil end
+    local unlock = ARMOR_UNLOCK[class]
+    if not unlock or level < 40 then return best end
+    if SpellbookKnows(unlock.spell) == true or SpellbookKnows(unlock.name) == true then
+        return unlock.tier
     end
-    for subclass = 2, 4 do
-        local needed = ARMOR_LEVEL[subclass] and ARMOR_LEVEL[subclass][class]
-        if needed and level >= needed then best = subclass end
+    local known = C_SpellBook and C_SpellBook.IsSpellKnown or IsPlayerSpell or IsSpellKnown
+    if type(known) == "function" then
+        local learned = AG.SafeCall(known, unlock.spell)
+        if learned == true then return unlock.tier end
+    end
+    local skillInfo = C_SkillInfo and C_SkillInfo.GetSkillLineInfoByID
+    if type(skillInfo) == "function" then
+        local skill = AG.SafeCall(skillInfo, unlock.skill)
+        if type(skill)=="table" and AG.Accessible(skill.isHeader) and AG.Accessible(skill.rank) and not skill.isHeader
+            and type(skill.rank)=="number" and skill.rank>0 then return unlock.tier end
+    end
+    -- Some clients hide passive proficiencies. An already worn piece in the
+    -- newly unlocked tier is also evidence that the character can wear it.
+    if type(GetInventoryItemLink) == "function" then
+        for _, slot in ipairs({ 1, 3, 5, 6, 7, 8, 9, 10 }) do
+            local worn = AG.Worn(slot)
+            if worn and AG.ArmorSubclassOf(worn) == unlock.tier then return unlock.tier end
+        end
     end
     return best
 end
@@ -156,6 +197,7 @@ end
 -- Armor tier of an item (1 cloth .. 4 plate), or nil when the item is not
 -- tiered armor (weapons, shields, relics, misc).
 function AG.ArmorSubclassOf(link)
+    if AG.InvTypeOf(link) == "INVTYPE_CLOAK" then return nil end
     local classID, subclassID = AG.ItemClassOf(link)
     if classID ~= 4 or type(subclassID) ~= "number" or subclassID < 1 or subclassID > 4 then
         return nil
@@ -164,15 +206,24 @@ function AG.ArmorSubclassOf(link)
 end
 
 -- Highest armor tier the character may wear right now (1..4), or nil when
--- the client can't be read. Same source as the gate: spellbook passives
--- first, class/level table as fallback.
+-- the client can't be read. Starting tiers are class-based; upgrades require
+-- positive evidence of a learned proficiency.
 function AG.BestArmorSubclass()
     if type(UnitClass) ~= "function" then return nil end
-    local _, class = UnitClass("player")
+    local class = AG.PlayerClass()
     if not class then return nil end
-    local level = (type(UnitLevel) == "function" and UnitLevel("player")) or 0
+    local level = AG.PlayerLevel() or 0
     if type(level) ~= "number" or level <= 0 then return nil end
     return BestArmorSubclass(class, level)
+end
+
+function AG.GetArmorPolicy()
+    local policy = AutoGearDB and AutoGearDB.armorPolicy
+    return (policy == "usable" or policy == "force") and policy or "preferred"
+end
+
+function AG.ArmorStatus()
+    return ARMOR_LABELS[AG.BestArmorSubclass() or 0] or "Unknown"
 end
 
 -- Relics are class-bound (ItemArmorSubclass 7 libram, 8 idol, 9 totem,
@@ -181,30 +232,29 @@ local RELIC_CLASS = { [7] = "PALADIN", [8] = "DRUID", [9] = "SHAMAN", [10] = "DE
 
 function AG.CanUseArmor(link)
     local classID, subclassID = AG.ItemClassOf(link)
+    if classID == nil then return nil end
     if classID ~= 4 then return true end -- not armor: other gates decide
     local relic = RELIC_CLASS[subclassID]
     if relic then
-        if type(UnitClass) ~= "function" then return true end
-        local _, class = UnitClass("player")
-        return not class or class == relic
+        local class = AG.PlayerClass()
+        if not class then return nil end
+        return class == relic
     end
-    if type(subclassID) ~= "number" or subclassID < 1 or subclassID > 4 then
-        return true -- misc armor, shields: not tiered
-    end
+    if type(subclassID)~="number" then return nil end
+    if subclassID < 1 or subclassID > 4 then return true end -- misc armor, shields
     -- Cloaks are itemized as cloth but have no heavier counterpart.
     if AG.InvTypeOf(link) == "INVTYPE_CLOAK" then return true end
     local best = AG.BestArmorSubclass()
-    if not best then return true end
-    return subclassID == best
+    if not best then return nil end
+    if subclassID > best then return false end
+    return AG.GetArmorPolicy() == "usable" or subclassID == best
 end
 
 -- Off-hand weapons need the client's dual-wield ability; held-in-off-hand
 -- items (orbs, books) do not. CanDualWield is the client's own answer.
 function AG.CanDualWield()
-    if type(CanDualWield) ~= "function" then return true end
-    local ok, can = pcall(CanDualWield)
-    if not ok or can == nil then return true end
-    return can == true
+    local can = AG.SafeCall(CanDualWield)
+    if type(can) == "boolean" then return can end
 end
 
 -- Weapon proficiency gate. The client refuses equips for weapons the
@@ -251,26 +301,28 @@ local function ReadSkillLines()
     end
     local info = C_SkillInfo
     if info and type(info.GetNumSkillLines) == "function" and type(info.GetSkillLineInfo) == "function" then
-        local ok, n = pcall(info.GetNumSkillLines)
-        if ok and type(n) == "number" and n > 0 then
+        local n=AG.SafeCall(info.GetNumSkillLines)
+        if type(n)=="number" and n>0 and n<=1000 then
             local byID, byName = {}, {}
             for i = 1, n do
-                local ok2, entry = pcall(info.GetSkillLineInfo, i)
-                if ok2 and type(entry) == "table" then
-                    if type(entry.skillID) == "number" then byID[entry.skillID] = true end
-                    if type(entry.name) == "string" then byName[entry.name:lower()] = true end
+                local entry=AG.SafeCall(info.GetSkillLineInfo,i)
+                if type(entry)=="table" then
+                    if AG.Accessible(entry.isHeader) and AG.Accessible(entry.rank) and not entry.isHeader and type(entry.rank)=="number" and entry.rank>0 then
+                        if AG.Accessible(entry.skillID) and type(entry.skillID)=="number" then byID[entry.skillID]=true end
+                        if AG.Accessible(entry.name) and type(entry.name)=="string" then byName[entry.name:lower()]=true end
+                    end
                 end
             end
             return finish(byID, byName)
         end
     end
     if type(GetNumSkillLines) == "function" and type(GetSkillLineInfo) == "function" then
-        local ok, n = pcall(GetNumSkillLines)
-        if ok and type(n) == "number" and n > 0 then
+        local n=AG.SafeCall(GetNumSkillLines)
+        if type(n)=="number" and n>0 and n<=1000 then
             local byName = {}
             for i = 1, n do
-                local ok2, name = pcall(GetSkillLineInfo, i)
-                if ok2 and type(name) == "string" then byName[name:lower()] = true end
+                local name=AG.SafeCall(GetSkillLineInfo,i)
+                if type(name)=="string" then byName[name:lower()] = true end
             end
             return finish({}, byName)
         end
@@ -310,9 +362,10 @@ end
 
 function AG.CanUseWeapon(link)
     local classID, subclassID = AG.ItemClassOf(link)
+    if classID == nil then return nil end
     if classID ~= 2 then return true end -- not a weapon
     local skill = WEAPON_SKILLS[subclassID]
-    if not skill then return true end -- warglaive/misc/fishing pole: other gates decide
+    if not skill then return nil end -- unknown weapon subclass
     local lines = ReadSkillLines()
     if lines then
         for _, id in ipairs(skill.ids) do
@@ -326,13 +379,18 @@ function AG.CanUseWeapon(link)
     if AnyWeaponSkillKnown() then
         return SpellbookKnowsAny(skill.names)
     end
-    return true
+    return nil
 end
 
 -- Right-click-equip a bag item by location: the proven path (BagBrother and
 -- Scrap equip through it). Returns true when the client accepted the call.
 function AG.UseBagItem(bag, invSlot)
-    if not (bag and invSlot) or InCombatLockdown() then return false end
+    if not (bag and invSlot) or AG.InCombat() then return false end
+    -- UseContainerItem can have contextual behavior in interaction panels.
+    for _, frame in ipairs({"MerchantFrame","TradeFrame","BankFrame","MailFrame","AuctionHouseFrame"}) do
+        local panel=_G[frame]
+        if panel and panel.IsShown and panel:IsShown() then return false end
+    end
     if C_Container and C_Container.UseContainerItem then
         return pcall(C_Container.UseContainerItem, bag, invSlot)
     elseif UseContainerItem then
@@ -345,7 +403,7 @@ end
 -- is unproven on Forever, so a raised error falls through to the bag use path
 -- instead of aborting the scan. RunScan verifies the outcome afterwards.
 function AG.EquipAction(action)
-    if InCombatLockdown() or AG.BagItemLink(action.bag, action.invSlot) ~= action.link then return false end
+    if AG.InCombat() or AG.BagItemLink(action.bag, action.invSlot) ~= action.link then return false end
     if not action.sameItemCopies and C_Item and C_Item.EquipItemByName then
         if pcall(C_Item.EquipItemByName, action.link, action.slot) then return "name" end
     elseif not action.sameItemCopies and EquipItemByName then
@@ -365,18 +423,18 @@ end
 local NUM_BAG_SLOTS = NUM_BAG_SLOTS or 4
 function AG.BagItemLink(bag, slot)
     local getLink = (C_Container and C_Container.GetContainerItemLink) or GetContainerItemLink
-    if getLink then return getLink(bag, slot) end
+    if getLink then return AG.SafeCall(getLink, bag, slot) end
 end
 
 function AG.EachBagSlot(fn)
     for bag = 0, NUM_BAG_SLOTS do
         local slots = 0
         if C_Container and C_Container.GetContainerNumSlots then
-            slots = C_Container.GetContainerNumSlots(bag) or 0
+            slots = AG.SafeCall(C_Container.GetContainerNumSlots, bag) or 0
         elseif GetContainerNumSlots then
-            slots = GetContainerNumSlots(bag) or 0
+            slots = AG.SafeCall(GetContainerNumSlots, bag) or 0
         end
-        for slot = 1, slots do
+        for slot = 1, math.min(100, math.max(0, type(slots)=="number" and slots or 0)) do
             local link = AG.BagItemLink(bag, slot)
             if link then fn(bag, slot, link) end
         end
@@ -384,7 +442,7 @@ function AG.EachBagSlot(fn)
 end
 
 -- Saved variables.
-local DEFAULTS = { specKey = nil, scaleName = nil, autoQuest = true, autoEquip = true, equipBinds = false, verbose = true, lockWeapons = true, skipTools = true, toolHold = true, minimapShown = true, minimapAngle = 220 }
+local DEFAULTS = { specAuto = true, armorPolicy = "preferred", specKey = nil, scaleName = nil, autoQuest = true, autoEquip = true, equipBinds = false, verbose = true, lockWeapons = true, skipTools = true, toolHold = true, minimapShown = true, minimapAngle = 220 }
 local function ApplyDefaults(db)
     for k, v in pairs(DEFAULTS) do
         if db[k] == nil then db[k] = v end
@@ -398,12 +456,12 @@ end
 -- seen for the first time inherits the shared options (not spec/scale) from
 -- another character of the same class.
 local SETTING_KEYS = {
-    "questMode", "equipMode", "lockedSlots",
-    "specKey", "scaleName", "scalePinned", "autoQuest", "autoEquip", "equipBinds",
+    "questMode", "equipMode", "lockedSlots", "armorPolicy",
+    "specKey", "specAuto", "scaleName", "scalePinned", "autoQuest", "autoEquip", "equipBinds",
     "verbose", "lockWeapons", "skipTools", "toolHold", "minimapShown", "minimapAngle", "log",
 }
 
-local DB_SCHEMA = 3
+local DB_SCHEMA = 4
 
 local function IsRootKey(key)
     return key == "chars" or key == "schema" or key == "activeKey"
@@ -411,7 +469,7 @@ end
 
 local function CopySharedSettings(from, to)
     for _, key in ipairs(SETTING_KEYS) do
-        if key ~= "specKey" and key ~= "scaleName" and key ~= "scalePinned" and key ~= "lockedSlots" and key ~= "log" then
+        if key ~= "specKey" and key ~= "specAuto" and key ~= "scaleName" and key ~= "scalePinned" and key ~= "lockedSlots" and key ~= "log" then
             if to[key] == nil and from[key] ~= nil then to[key] = from[key] end
         end
     end
@@ -422,15 +480,15 @@ end
 -- empty during startup, so the old "<first name> - <realm>" key both collided
 -- between characters sharing a first name and split one character across two
 -- profiles. Read the full identity instead.
-local NAME_FUNCS = { "UnitFullName", "UnitNameUnmodified", "UnitName" }
+local NAME_FUNCS = { "UnitNameUnmodified", "UnitFullName", "UnitName" }
 local function PlayerIdentity()
     for i = 1, #NAME_FUNCS do
         local fn = _G[NAME_FUNCS[i]]
         if type(fn) == "function" then
-            local ok, name, tail = pcall(fn, "player")
-            if ok and type(name) == "string" and name ~= "" then
+            local name, tail = AG.SafeCall(fn, "player")
+            if type(name) == "string" and name ~= "" then
                 if type(tail) ~= "string" or tail == "" then tail = nil end
-                return name, tail
+                if tail or not AG.isForever then return name, tail end
             end
         end
     end
@@ -448,7 +506,7 @@ function NS.CharacterKey()
         return tail and (name .. " " .. tail) or nil
     end
     -- Elsewhere the second return is the realm.
-    local realm = tail or (GetRealmName and GetRealmName())
+    local realm = tail or AG.SafeCall(GetRealmName)
     if type(realm) ~= "string" or realm == "" then return nil end
     return name .. " - " .. realm
 end
@@ -461,7 +519,7 @@ end
 local function LastLogStamp(profile)
     local log = type(profile.log) == "table" and profile.log
     local entry = log and log[#log]
-    return (type(entry) == "table" and entry.t) or ""
+    return (type(entry) == "table" and type(entry.t)=="string" and entry.t) or ""
 end
 
 local function InstallForwarding(root)
@@ -505,7 +563,7 @@ function NS.InitSettingsDB()
     local root = type(AutoGearDB) == "table" and AutoGearDB or {}
     AutoGearDB = root
     local key = NS.CharacterKey()
-    local classToken = UnitClass and select(2, UnitClass("player")) or nil
+    local classToken = AG.PlayerClass()
     if not key or not classToken then return false end
 
     local chars = rawget(root, "chars")
@@ -555,7 +613,7 @@ function NS.InitSettingsDB()
     local legacyPrefix = first .. " - "
     local legacyKeys = {}
     for otherKey in pairs(chars) do
-        if otherKey ~= key and otherKey:sub(1, #legacyPrefix) == legacyPrefix then
+        if type(otherKey)=="string" and otherKey ~= key and otherKey:sub(1, #legacyPrefix) == legacyPrefix then
             legacyKeys[#legacyKeys + 1] = otherKey
         end
     end
@@ -612,18 +670,38 @@ function NS.InitSettingsDB()
         if template then CopySharedSettings(template, profile) end
     end
 
-    -- First-name profiles of this class are redundant now: their settings
-    -- were imported above, or (profile already existed) were migrated by an
-    -- earlier run. Keep them if the import did not run, in case they hold
-    -- later writes from a login that could not resolve the full name.
-    if fresh then
-        for i = 1, #legacyKeys do
-            local old = chars[legacyKeys[i]]
-            if type(old) == "table" and old.class == classToken then
-                chars[legacyKeys[i]] = nil
-            end
+    -- Keep the original legacy profiles as recovery evidence; never delete them.
+    -- Preserve existing manual specialization selections on migration.
+    if profile.specAuto == nil and profile.specKey then profile.specAuto = false end
+    for setting, default in pairs(DEFAULTS) do
+        local value=profile[setting]
+        if value~=nil and type(value)~=type(default) then
+            if setting=="autoQuest" or setting=="autoEquip" then profile[setting]=false
+            else profile[setting]=nil end
         end
     end
+    if profile.armorPolicy~="preferred" and profile.armorPolicy~="usable" and profile.armorPolicy~="force" then profile.armorPolicy=nil end
+    for _, k in ipairs({"questMode","equipMode"}) do
+        if profile[k]~=nil and profile[k]~="off" and profile[k]~="recommend" and profile[k]~="automatic" then profile[k]="off" end
+    end
+    if not SpecBelongsTo(profile.specKey,classToken) then profile.specKey=nil; profile.specAuto=true end
+    if type(profile.scaleName)~="string" then profile.scaleName=nil; profile.scalePinned=false end
+    if type(profile.scalePinned)~="boolean" then profile.scalePinned=false end
+    local angle=profile.minimapAngle
+    if type(angle)~="number" or angle~=angle or math.abs(angle)==math.huge then profile.minimapAngle=nil end
+    local locks={}
+    if type(profile.lockedSlots)=="table" then
+        for k,v in pairs(profile.lockedSlots) do if type(k)=="number" and k%1==0 and k>=1 and k<=18 and v==true then locks[k]=true end end
+    end
+    profile.lockedSlots=locks
+    local log={}
+    if type(profile.log)=="table" then
+        for i=math.max(1,#profile.log-119),#profile.log do
+            local e=profile.log[i]
+            if type(e)=="table" and type(e.t)=="string" and type(e.msg)=="string" then log[#log+1]={t=e.t:sub(1,32),msg=e.msg:sub(1,220)} end
+        end
+    end
+    profile.log=log
 
     rawset(root, "activeKey", key)
     rawset(root, "schema", DB_SCHEMA)
@@ -637,17 +715,15 @@ function AG.GetMode(kind)
     local db = AutoGearDB
     if not db then return "off" end
     local mode = db[kind .. "Mode"]
-    if mode == "recommend" then return mode end
+    if mode == "recommend" or mode == "off" or mode == "automatic" then return mode end
     return db[automationKeys[kind]] and "automatic" or "off"
 end
 
 function AG.SetSetting(key, value)
     if not AutoGearDB then return end
     AutoGearDB[key] = value
-    if key == "scaleName" and NS.ResetFailedLinks then NS.ResetFailedLinks() end
-    if key == "questMode" and NS.OnQuestComplete and NS.QuestRewardOpen() then
-        NS.OnQuestComplete()
-    end
+    if (key == "scaleName" or key == "armorPolicy") and NS.ResetFailedLinks then NS.ResetFailedLinks() end
+    if NS.InvalidateQuest and key ~= "verbose" and key ~= "minimapShown" then NS.InvalidateQuest() end
     if NS.UI then NS.UI.Refresh() end
     if key == "minimapShown" and NS.Minimap then NS.Minimap.Refresh() end
     if key ~= "verbose" and key ~= "minimapShown" and NS.OnBagsChanged then
@@ -665,7 +741,9 @@ function AG.GetSpec()
     return key and NS.SPEC_BY_KEY[key] or nil
 end
 
-function AG.SetSpec(spec)
+function AG.SetSpec(spec, automatic)
+    if not AutoGearDB then return end
+    AutoGearDB.specAuto = automatic == true
     AutoGearDB.specKey = spec and spec.key or nil
     -- Re-suggest the Pawn scale whenever the target spec changes, unless the
     -- user pinned a scale explicitly with "/ag scale <name>".
@@ -676,104 +754,42 @@ function AG.SetSpec(spec)
     if NS.OnBagsChanged then NS.OnBagsChanged("SPEC_CHANGED") end
     if NS.ResetFailedLinks then NS.ResetFailedLinks() end
     if NS.UI and NS.UI.Refresh then NS.UI.Refresh() end
+    if NS.InvalidateQuest then NS.InvalidateQuest() end
 end
 
--- C_Item.GetItemStats() keys are GlobalStrings constant names. Normalize the
--- spelling before lookup so client-side key drift (ARMOR vs RESISTANCE0_NAME,
--- FIRE_DAMAGE_DONE vs FIRE_SPELL_DAMAGE, legacy regen names) still lands on
--- the Pawn-style stat names used by Specs.lua weights.
-local STAT_ALIASES = {
-    STRENGTH = "Strength",
-    AGILITY = "Agility",
-    STAMINA = "Stamina",
-    INTELLECT = "Intellect",
-    SPIRIT = "Spirit",
-    MANA = "Mana",
-    HEALTH = "Health",
-    ARMOR = "Armor",
-    EXTRA_ARMOR = "Armor",
-    POWER_REGEN0 = "Mp5",
-    MANA_REGENERATION = "Mp5",
-    HEALTH_REGEN = "Hp5",
-    HEALTH_REGENERATION = "Hp5",
-    ATTACK_POWER = "Ap",
-    RANGED_ATTACK_POWER = "Rap",
-    FERAL_ATTACK_POWER = "FeralAp",
-    SPELL_DAMAGE_DONE = "SpellDamage",
-    SPELL_HEALING_DONE = "Healing",
-    SPELL_POWER = "SpellPower",
-    DAMAGE_PER_SECOND = "Dps",
-    DAMAGE_PER_SECOND_SHORT_RANGED = "Dps",
-    HIT_RATING = "HitRating",
-    HIT_MELEE_RATING = "HitRating",
-    HIT_RANGED_RATING = "HitRating",
-    HIT_SPELL_RATING = "SpellHitRating",
-    CRIT_RATING = "CritRating",
-    CRIT_MELEE_RATING = "CritRating",
-    CRIT_RANGED_RATING = "CritRating",
-    CRIT_SPELL_RATING = "SpellCritRating",
-    HASTE_RATING = "HasteRating",
-    HASTE_MELEE_RATING = "HasteRating",
-    HASTE_RANGED_RATING = "HasteRating",
-    HASTE_SPELL_RATING = "SpellHasteRating",
-    SPELL_PENETRATION = "SpellPenetration",
-    DEFENSE_SKILL_RATING = "DefenseRating",
-    DODGE_RATING = "DodgeRating",
-    PARRY_RATING = "ParryRating",
-    BLOCK_RATING = "BlockRating",
-    BLOCK_VALUE = "BlockValue",
-    EXPERTISE_RATING = "ExpertiseRating",
-    EXPERTISE_MELEE_RATING = "ExpertiseRating",
-    EXPERTISE_RANGED_RATING = "ExpertiseRating",
-    ARMOR_PENETRATION_RATING = "ArmorPenetration",
-    ARMOR_PENETRATION = "ArmorPenetration",
-    RESILIENCE_RATING = "ResilienceRating",
-    FIRE_DAMAGE_DONE = "FireSpellDamage",
-    FIRE_SPELL_DAMAGE = "FireSpellDamage",
-    FROST_DAMAGE_DONE = "FrostSpellDamage",
-    FROST_SPELL_DAMAGE = "FrostSpellDamage",
-    ARCANE_DAMAGE_DONE = "ArcaneSpellDamage",
-    ARCANE_SPELL_DAMAGE = "ArcaneSpellDamage",
-    SHADOW_DAMAGE_DONE = "ShadowSpellDamage",
-    SHADOW_SPELL_DAMAGE = "ShadowSpellDamage",
-    NATURE_DAMAGE_DONE = "NatureSpellDamage",
-    NATURE_SPELL_DAMAGE = "NatureSpellDamage",
-    HOLY_DAMAGE_DONE = "HolySpellDamage",
-    HOLY_SPELL_DAMAGE = "HolySpellDamage",
-}
-
--- GetItemStats keys are global-string *names*, not their localized values, so
--- these must be literal keys. (The old value-keyed form never matched, which
--- silently dropped armor and resistances from the built-in weights.)
-local RESIST_NAMES = {
-    ["RESISTANCE0_NAME"] = "Armor",
-    ["RESISTANCE1_NAME"] = "HolyResist",
-    ["RESISTANCE2_NAME"] = "FireResist",
-    ["RESISTANCE3_NAME"] = "NatureResist",
-    ["RESISTANCE4_NAME"] = "FrostResist",
-    ["RESISTANCE5_NAME"] = "ShadowResist",
-    ["RESISTANCE6_NAME"] = "ArcaneResist",
-}
--- Some clients key the stats table by the localized string instead; accept
--- both shapes. Build the aliases first so the table is not modified in pairs().
-do
-    local extra = {}
-    for literal, stat in pairs(RESIST_NAMES) do
-        local localized = _G[literal]
-        if type(localized) == "string" and localized ~= literal then extra[localized] = stat end
+function AG.SyncSpec()
+    if not AutoGearDB or AutoGearDB.specAuto~=true or AG.InCombat() then return end
+    local class=AG.PlayerClass()
+    local api=C_SpecializationInfo
+    local index=AG.SafeCall(api and api.GetSpecialization)
+    AG.detectedSpec=nil
+    if type(index)~="number" or index<1 then return end
+    local id,name=AG.SafeCall(api and api.GetSpecializationInfo,index)
+    if type(id)~="number" or id<=0 or type(name)~="string" then return end
+    -- The actual client name corroborates the catalog index. Do not assume
+    -- Mainline spec IDs or order are Camelot's; unknown localized names and
+    -- Feral's cat/bear ambiguity require a manual selection.
+    local normalized=name:lower():gsub("[^%w]","")
+    for _,spec in ipairs(NS.SPECS) do
+        if spec.class==class and normalized==spec.name:lower():gsub("[^%w]","") then
+            AG.detectedSpec=spec.key
+            if AutoGearDB.specKey~=spec.key then AG.SetSpec(spec,true) end
+            return
+        end
     end
-    for k, v in pairs(extra) do RESIST_NAMES[k] = v end
 end
 
-local function StatNameForKey(key)
-    if type(key) ~= "string" then return nil end
-    local name = RESIST_NAMES[key]
-    if name then return name end
-    local mod = key:match("^ITEM_MOD_(.+)$")
-    if not mod then return nil end
-    return STAT_ALIASES[mod:gsub("_SHORT$", "")]
+function AG.FollowSpec()
+    if not AutoGearDB then return end
+    AutoGearDB.specAuto=true
+    AG.SyncSpec()
+    if NS.ResetFailedLinks then NS.ResetFailedLinks() end
+    if NS.OnBagsChanged then NS.OnBagsChanged("SPEC_CHANGED") end
+    if NS.InvalidateQuest then NS.InvalidateQuest() end
+    if NS.UI then NS.UI.Refresh() end
 end
 
+-- Raw item stats accessor retained for compatibility.
 function AG.GetItemStats(link)
     local fn = (C_Item and C_Item.GetItemStats) or GetItemStats
     if not fn then return nil end
@@ -782,67 +798,81 @@ function AG.GetItemStats(link)
     return nil
 end
 
--- Unified scoring: Pawn scale value first, built-in spec weights fallback
--- (which also covers items Pawn hasn't cached yet). Returns (score, source)
--- where source is "pawn:<scale>", "weights:<SPECKEY>", or nil.
-function AG.ScoreBuiltIn(link)
-    local spec = AG.GetSpec()
-    if spec then
-        -- GetItemStats exposes no reliable weapon DPS, so built-in weights would
-        -- score every weapon 0 (and never upgrade it) without Pawn. Score
-        -- weapons by item level instead; the candidate and the worn weapon use
-        -- the same path, so the per-slot comparison stays consistent.
-        local classID = AG.ItemClassOf(link)
-        if classID == 2 then
-            local ok, ilvl = pcall(function() return select(4, AG.GetItemInfo(link)) end)
-            if ok and type(ilvl) == "number" and ilvl > 0 then
-                return ilvl, "ilevel:weapon"
-            end
-        end
-        local stats = AG.GetItemStats(link)
-        if stats then
-            local total = 0
-            for rawStat, rawQty in pairs(stats) do
-                local stat = StatNameForKey(rawStat) or rawStat
-                local w = spec.weights[stat]
-                local qty = tonumber(rawQty)
-                if type(w) == "number" and type(qty) == "number" then
-                    total = total + w * qty
-                end
-            end
-            return total, "weights:" .. spec.key
-        end
+-- The shared scorer is the default. Pawn is only an explicitly pinned
+-- comparison provider; no source mixing within a decision.
+function AG.ScoringSource()
+    if AutoGearDB and AutoGearDB.scalePinned and NS.Pawn and NS.Pawn.IsAvailable() then
+        return "Pawn comparison: " .. NS.Pawn.ScaleLabel(AutoGearDB.scaleName)
     end
-    return nil, nil
+    if LibForeverGear and LibForeverGear.ScoreLiveItem then return "LibForeverGear (advisory)" end
+    return "Shared scorer unavailable"
 end
 
--- Lock a scoring source for a complete decision, including the worn items.
+local function ScoreSlot(link, slot)
+    if slot == 16 then return "MAINHAND" end
+    if slot == 17 then return "OFFHAND" end
+    if slot == 18 then return "RANGED" end
+    local loc = AG.InvTypeOf(link)
+    if loc == "INVTYPE_RANGED" or loc == "INVTYPE_RANGEDRIGHT" or loc == "INVTYPE_THROWN" then return "RANGED" end
+    if loc == "INVTYPE_WEAPONOFFHAND" or loc == "INVTYPE_SHIELD" or loc == "INVTYPE_HOLDABLE" then return "OFFHAND" end
+    if AG.ItemClassOf(link) == 2 then return "MAINHAND" end
+end
+
+function AG.ScoreBuiltIn(link, slot)
+    local lib, spec = LibForeverGear, AG.GetSpec()
+    if not lib or type(lib.ScoreLiveItem)~="function" or type(lib.GetProfile)~="function" or not spec then return nil, "Shared scorer unavailable" end
+    local level=AG.PlayerLevel()
+    if type(level)~="number" or level<=0 then return nil,"Character level unavailable" end
+    local profile = AG.SafeCall(lib.GetProfile,spec.class,spec.spec,level)
+    if not profile then return nil, "Profile unavailable" end
+    return AG.SafeCall(lib.ScoreLiveItem, link, ScoreSlot(link, slot), profile)
+end
+
 function AG.NewScorer()
-    local scale
-    if NS.Pawn.IsAvailable() then
-        scale = (AutoGearDB and AutoGearDB.scaleName) or NS.Pawn.SuggestScale(AG.GetSpec())
-    end
-    local values, pawnIncomplete = {}, false
-    local function Score(link)
-        if values[link] then return values[link].score, values[link].source end
+    local scale = AutoGearDB and AutoGearDB.scalePinned and AutoGearDB.scaleName
+    if not (NS.Pawn and NS.Pawn.IsAvailable()) then scale = nil end
+    local values = {}
+    local function Score(link, slot)
+        if not AG.Accessible(link) or type(link) ~= "string" then return nil, "Exact link unavailable" end
+        local key = link .. "|" .. tostring(slot or "auto")
+        if values[key] then return values[key].score, values[key].source end
         local value, source
         if scale then
             value = NS.Pawn.Score(link, scale)
-            source = "Pawn: " .. NS.Pawn.ScaleLabel(scale)
-            if value == nil then pawnIncomplete = true end
-        else
-            value, source = AG.ScoreBuiltIn(link)
-            if source then source = source:find("^ilevel") and "Built-in: weapon item level" or "Built-in weights" end
-        end
-        values[link] = { score = value, source = source }
+            source = "Pawn comparison: " .. NS.Pawn.ScaleLabel(scale)
+        else value, source = AG.ScoreBuiltIn(link, slot) end
+        values[key] = { score=value, source=source }
         return value, source
     end
-    local function Fallback()
-        if not pawnIncomplete then return false end
-        scale, values, pawnIncomplete = nil, {}, false
-        return true
-    end
-    return Score, Fallback
+    return Score, function() return false end
+end
+
+-- User-selected automation for modeled live comparisons only. Quest.lua
+-- additionally requires a complete comparison of the eligible reward choices.
+function AG.CanAutomaticallyAct(kind, action)
+    if (kind ~= "equip" and kind ~= "quest") or AG.GetMode(kind) ~= "automatic" or not action then return false end
+    if not AG.isForever or action.source ~= "LibForeverGear (advisory)" or AG.ScoringSource() ~= action.source then return false end
+    local spec = AG.GetSpec()
+    if not spec or spec.class ~= AG.PlayerClass() or action.eligibility ~= "confirmed" then return false end
+    if AutoGearDB.specAuto==true and AG.detectedSpec~=spec.key then return false end
+    -- Explicit user-selected modeled automation, not a claim of validated EP.
+    -- The dependency's global accuracy flag remains advisory. Only complete live
+    -- comparisons with confirmed eligibility receive this per-action confidence.
+    if action.confidence ~= "modeled-live" then return false end
+    local accuracy=AG.SafeCall(LibForeverGear and LibForeverGear.GetAccuracyStatus)
+    if type(accuracy)~="table" then return false end
+    if not AG.Accessible(accuracy.automatic) or type(accuracy.automatic)~="boolean" then return false end
+    if not AG.Accessible(action.gain) or type(action.gain) ~= "number" or action.gain ~= action.gain or math.abs(action.gain) == math.huge then return false end
+    return action.gain > 0 or (AG.GetArmorPolicy() == "force" and action.note == "Armor tier upgrade")
+end
+
+function AG.AutomationStatus()
+    if AG.ScoringSource() ~= "LibForeverGear (advisory)" then return "Manual comparison only" end
+    local bags, quests = AG.GetMode("equip") == "automatic", AG.GetMode("quest") == "automatic"
+    if bags and quests then return "Modeled auto: bags + quests" end
+    if bags then return "Auto: bags" end
+    if quests then return "Auto: quests" end
+    return "Automation off"
 end
 
 function AG.Score(link)
@@ -862,7 +892,7 @@ function AG.Say(msg)
 end
 
 -- In-addon debug log: ring buffer in SavedVariables (survives reloads, and
--- readable from WTF/Account/<acct>/SavedVariables/AutoGearDB.lua when chat
+-- readable from WTF/Account/<acct>/SavedVariables/AutoGear.lua when chat
 -- can't be copied). /ag log views it in game.
 local LOG_CAP = 120
 function AG.Log(msg)
@@ -895,6 +925,11 @@ function AG.Status()
     print("|cff7fd4ffAutoGear|r v" .. AG.version .. (AG.isForever and " (Forever 16001)" or ""))
     print("  Character: " .. tostring(NS.CharacterKey() or "?") .. " (settings saved per character)")
     print("  Spec: " .. (spec and (spec.className .. " " .. spec.name) or "|cffff8888not set|r  (/ag spec <class> <spec>)"))
+    print("  Armor: " .. AG.ArmorStatus() .. " (" .. AG.GetArmorPolicy() .. ")")
+    print("  Scorer: " .. AG.ScoringSource() .. " | " .. AG.AutomationStatus())
+    local accuracy=LibForeverGear and LibForeverGear.GetAccuracyStatus and LibForeverGear.GetAccuracyStatus()
+    if accuracy then print("  Library accuracy: "..tostring(accuracy.reason).." (source "..tostring(accuracy.sourceBuild)..", client "..tostring(accuracy.clientBuild)..")") end
+    if AutoGearDB and AutoGearDB.specAuto and not AG.detectedSpec then print("  Active spec unknown; select a spec manually to authorize modeled automation.") end
     print("  Pawn: " .. pawn .. "  Scale: " .. tostring(scale or "auto"))
     print("  Quest rewards: " .. AG.GetMode("quest") .. "  Bag upgrades: " .. AG.GetMode("equip") .. "  BoE: " .. (AutoGearDB and AutoGearDB.equipBinds and "ON" or "OFF"))
     print("  Weapon setup: " .. (AutoGearDB and AutoGearDB.lockWeapons == false and "FREE (2H can replace 1H+off-hand)" or "LOCKED") .. "  Skip tools: " .. (AutoGearDB and AutoGearDB.skipTools == false and "OFF" or "ON"))
@@ -902,6 +937,7 @@ function AG.Status()
 end
 
 -- Event routing.
+local startupReady = false
 local frame = CreateFrame("Frame", "AutoGearFrame")
 AG.frame = frame
 frame:RegisterEvent("ADDON_LOADED")
@@ -916,6 +952,8 @@ frame:RegisterEvent("SPELLS_CHANGED")
 frame:RegisterEvent("SKILL_LINES_CHANGED")
 frame:RegisterEvent("PLAYER_REGEN_ENABLED")
 frame:RegisterEvent("PLAYER_LOGIN")
+frame:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
+frame:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED")
 frame:SetScript("OnEvent", function(_, event, ...)
     if event == "ADDON_LOADED" then
         local name = ...
@@ -929,26 +967,35 @@ frame:SetScript("OnEvent", function(_, event, ...)
         end
         -- Pawn finishes initializing around login too; adopting its scale
         -- here covers a Pawn whose ADDON_LOADED came before ours.
+        if not startupReady then return end
+        AG.SyncSpec()
         NS.OnPawnLoaded()
         if NS.Minimap and NS.Minimap.Init then pcall(NS.Minimap.Init) end
         NS.OnBagsChanged("PLAYER_LOGIN")
+    elseif not startupReady then
+        if event=="PLAYER_REGEN_ENABLED" and NS.FinishStartup() then NS.OnBagsChanged(event) end
+        return -- never act on an uninitialized/wrong character profile
+    elseif event == "PLAYER_SPECIALIZATION_CHANGED" or event == "ACTIVE_TALENT_GROUP_CHANGED" then
+        AG.SyncSpec()
     elseif event == "QUEST_TURNED_IN" then
         NS.OnQuestTurnedIn(...)
     elseif event == "QUEST_FINISHED" then
         NS.ResetQuestInteraction()
     elseif event == "GET_ITEM_INFO_RECEIVED" then
+        AG.ClearItemCache()
         NS.OnItemDataReceived(...)
     elseif event == "QUEST_COMPLETE" then
         NS.OnQuestComplete(true)
     elseif event == "BAG_UPDATE_DELAYED" or event == "PLAYER_EQUIPMENT_CHANGED" or event == "PLAYER_LEVEL_UP" or event == "SPELLS_CHANGED" or event == "SKILL_LINES_CHANGED" or event == "PLAYER_REGEN_ENABLED" then
         NS.OnBagsChanged(event)
+        if event=="SPELLS_CHANGED" or event=="PLAYER_LEVEL_UP" then AG.SyncSpec() end
+        if event=="PLAYER_EQUIPMENT_CHANGED" and NS.InvalidateQuest then NS.InvalidateQuest() end
         if event == "PLAYER_REGEN_ENABLED" then
+            AG.SyncSpec()
             NS.OnQuestComplete() -- retries only while the reward panel is open
         end
     end
 end)
-
-local startupReady = false
 
 -- One-time startup. Needs the character's full name and class, which the
 -- client can only be trusted for at PLAYER_LOGIN: at ADDON_LOADED the name is
@@ -956,7 +1003,7 @@ local startupReady = false
 -- used to end up shared between characters. Returns false until it succeeds.
 function NS.FinishStartup()
     if startupReady then return true end
-    if not NS.InitSettingsDB() then return false end
+    if AG.InCombat() or not NS.InitSettingsDB() then return false end
     AutoGearDB = ApplyDefaults(AutoGearDB)
     -- 1.2.0 split Feral into Cat/Bear; move the old single key onto Cat so an
     -- existing druid profile keeps scoring and the dropdown shows the spec.
@@ -964,7 +1011,7 @@ function NS.FinishStartup()
     -- Default the target spec to the player's own class on first run so
     -- scoring has a fallback even before "/ag spec" is used.
     if not AutoGearDB.specKey and UnitClass then
-        local _, token = UnitClass("player")
+        local token = AG.PlayerClass()
         if token then
             for _, s in ipairs(NS.SPECS) do
                 if s.class == token then
@@ -974,6 +1021,7 @@ function NS.FinishStartup()
             end
         end
     end
+    AG.SyncSpec()
     if NS.Pawn and NS.Pawn.IsAvailable() and not AutoGearDB.scalePinned then
         local suggested = NS.Pawn.SuggestScale(AG.GetSpec())
         AutoGearDB.scaleName = suggested
@@ -986,15 +1034,7 @@ function NS.FinishStartup()
         local ok, err = pcall(NS.Minimap.Init)
         if not ok then AG.Log("minimap init error: " .. tostring(err)) end
     end
-    -- AutoGear (letter A) loads before Pawn, so Pawn is usually not ready yet
-    -- here even when installed. Only claim "not found" when it isn't coming.
-    if NS.Pawn and NS.Pawn.IsAvailable() then
-        AG.Say("loaded. Pawn connected. Type /ag for help.")
-    elseif AG.IsPawnLoadable() then
-        AG.Say("loaded. Pawn detected, waiting for it to finish loading.")
-    else
-        AG.Say("loaded. Pawn not found — using built-in weights. Type /ag for help.")
-    end
+    AG.Say("loaded. " .. AG.ScoringSource() .. "; " .. AG.AutomationStatus() .. ". Type /ag for help.")
     AG.Log("addon loaded; char=" .. tostring(NS.CharacterKey()) ..
         "; pawn=" .. (NS.Pawn and NS.Pawn.IsAvailable() and "ready" or (AG.IsPawnLoadable() and "loading" or "absent")))
     startupReady = true
@@ -1015,6 +1055,7 @@ function NS.OnPawnLoaded()
         AutoGearDB.scaleName = suggested
     end
     if NS.UI and NS.UI.Refresh then NS.UI.Refresh() end
+    if NS.InvalidateQuest then NS.InvalidateQuest() end
     if NS.OnBagsChanged then NS.OnBagsChanged("PAWN_READY") end
     if not pawnAnnounced then
         pawnAnnounced = true
@@ -1028,10 +1069,12 @@ end
 local function Help()
     print("|cff7fd4ffAutoGear|r commands:")
     print("  /ag status — show spec, Pawn scale, toggles")
+    print("  /ag spec auto — follow the active specialization")
     print("  /ag spec <class> <spec> — e.g. /ag spec mage frost, /ag spec pal ret")
     print("  /ag scale <name|auto|list> — pin a Pawn scale, or follow the spec")
     print("  /ag quest on|off|recommend — auto-pick best quest reward")
     print("  /ag equip on|off|recommend — auto-equip best bag upgrades")
+    print("  /ag armor preferred|usable|force - armor selection policy")
     print("  /ag binds on|off — also auto-equip bind-on-equip (default off)")
     print("  /ag weapons lock|free — keep 1H+off-hand vs 2H setup (default lock)")
     print("  /ag tools on|off — never auto-equip skinning/fishing/etc. tools (default on)")
@@ -1048,10 +1091,12 @@ SlashCmdList["AUTOGEAR"] = function(raw)
     raw = (raw or ""):match("^%s*(.-)%s*$")
     local cmd, rest = raw:match("^(%S+)%s*(.-)$")
     cmd = (cmd or ""):lower()
+    if not startupReady and not NS.FinishStartup() then AG.Reply("Character settings not ready. Try again after login.") return end
     if cmd == "" then AG.ToggleOptions()
     elseif cmd == "help" then Help()
     elseif cmd == "status" then AG.Status()
     elseif cmd == "spec" then
+        if rest:lower()=="auto" then AG.FollowSpec(); AG.Reply("Following active specialization where available."); return end
         local spec = NS.FindSpec(rest)
         if spec then
             AG.SetSpec(spec)
@@ -1101,6 +1146,10 @@ SlashCmdList["AUTOGEAR"] = function(raw)
         if arg == "on" then arg = "automatic" end
         if arg == "off" or arg == "recommend" or arg == "automatic" then AG.SetMode(cmd, arg) end
         AG.Reply((cmd == "quest" and "Quest rewards: " or "Bag upgrades: ") .. AG.GetMode(cmd))
+    elseif cmd == "armor" then
+        local arg = rest:lower()
+        if arg == "preferred" or arg == "usable" or arg == "force" then AG.SetSetting("armorPolicy", arg) end
+        AG.Reply("Armor: " .. AG.ArmorStatus() .. " (" .. AG.GetArmorPolicy() .. ")")
     elseif cmd == "binds" then
         if rest == "on" or rest == "off" then AG.SetSetting("equipBinds", rest == "on") end
         AG.Reply("Bind-on-equip: " .. (AutoGearDB.equipBinds and "ON" or "OFF"))
@@ -1125,15 +1174,19 @@ SlashCmdList["AUTOGEAR"] = function(raw)
             AG.Reply("Log cleared.")
         else
             local log = (AutoGearDB and AutoGearDB.log) or {}
+            if type(log)~="table" then log={} end
             local n = math.max(1, math.floor(tonumber(arg) or 15))
             if #log == 0 then
                 AG.Reply("Log is empty.")
             else
                 for i = math.max(1, #log - n + 1), #log do
-                    print("|cff9fbfffAutoGearLog|r " .. log[i].t .. " " .. log[i].msg)
+                    local entry=log[i]
+                    if type(entry)=="table" and type(entry.t)=="string" and type(entry.msg)=="string" then print("|cff9fbfffAutoGearLog|r "..entry.t.." "..entry.msg) end
                 end
             end
         end
+    elseif cmd == "evidence" then
+        NS.EvidenceCommand(rest)
     elseif cmd == "test" then
         NS.Test()
     else

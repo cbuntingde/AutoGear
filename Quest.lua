@@ -1,45 +1,52 @@
 -- Quest recommendations use the same gear rules as bag scans.
 local _, NS = ...
-local interaction, lastClaim
-local LOAD_TIMEOUT, RETRY_DELAY, MAX_TRIES = 3, 1.2, 3
+local interaction, lastClaim, openingToken
+local LOAD_TIMEOUT, CLAIM_TIMEOUT = 8, 4
+local AG = AutoGear
 
 function NS.QuestRewardOpen()
     local panel = QuestFrameRewardPanel
-    return panel and panel:IsVisible() and GetNumQuestChoices and (GetNumQuestChoices() or 0) > 0
+    local n=AG.SafeCall(GetNumQuestChoices)
+    return panel and panel:IsVisible() and type(n)=="number" and n>0
 end
 
 local function QuestKey()
-    local id = GetQuestID and GetQuestID()
+    local id = AG.SafeCall(GetQuestID)
     if type(id) == "number" and id > 0 then return id end
-    return GetTitleText and GetTitleText() or ""
+    return nil -- never key an irreversible claim by a localized or empty title
 end
 
 local function ScoreChoices()
     local compare, fallback = AutoGear.NewScorer()
-    local n = GetNumQuestChoices()
+    local n = AG.SafeCall(GetNumQuestChoices) or 0
     local function Scan()
-        local best, choices, pending = nil, {}, false
+        local best, choices, pending, uncertain = nil, {}, false, false
         for index = 1, n do
-            local link = GetQuestItemLink("choice", index)
+            local link = AG.SafeCall(GetQuestItemLink,"choice", index)
             if not link and GetQuestItemInfo then
-                local id = select(6, GetQuestItemInfo("choice", index))
+                local id = select(6, AG.SafeCall(GetQuestItemInfo,"choice", index))
                 -- Prime the cache, but wait for the exact reward link. A base
                 -- item ID can omit variant stats.
                 if type(id) == "number" and id > 0 then AutoGear.GetItemInfo(id) end
             end
-            local action, reason = NS.CompareGear(link, compare, false)
+            local action, reason, _, unresolved = NS.CompareGear(link, compare, false)
             if action then
                 action.index = index
                 if not best or action.gain > best.gain then best = action end
+                if action.eligibility~="confirmed" then uncertain=true end
             end
-            if reason == "pending" then pending = true end
+            if reason == "pending" or reason == "Item stats unavailable" or reason == "Item type unavailable" then
+                pending = true
+            elseif unresolved then
+                uncertain = true
+            end
             choices[index] = { action = action, reason = reason, link = link }
         end
-        return best, choices, pending
+        return best, choices, pending, uncertain
     end
-    local best, choices, pending = Scan()
+    local best, choices, pending, uncertain = Scan()
     if fallback() then return Scan() end
-    return best, choices, pending
+    return best, choices, pending, uncertain
 end
 
 local function Publish(action, status)
@@ -51,6 +58,7 @@ end
 
 function NS.ResetQuestInteraction()
     interaction = nil
+    openingToken=nil
     NS.QuestRecommendation, NS.QuestStatus = nil, nil
     if NS.UI then NS.UI.Refresh() end
 end
@@ -68,32 +76,44 @@ local function Schedule(state, delay)
 end
 
 function NS.OnQuestComplete(fromEvent)
+    if AG.InCombat() then Publish(nil,"Paused in combat"); return end
     if not NS.QuestRewardOpen() then
         NS.ResetQuestInteraction()
         if fromEvent and C_Timer and C_Timer.After then
-            local key = QuestKey()
-            C_Timer.After(0, function()
-                if QuestKey() == key and NS.QuestRewardOpen() then NS.OnQuestComplete() end
-            end)
+            local key=QuestKey()
+            local token={}; openingToken=token
+            if key then
+                local delays={0,0.15,0.4,0.8}
+                local function probe(i)
+                    if openingToken~=token or QuestKey()~=key or AG.InCombat() then return end
+                    if NS.QuestRewardOpen() then openingToken=nil; NS.OnQuestComplete()
+                    elseif delays[i+1] then C_Timer.After(delays[i+1],function() probe(i+1) end) end
+                end
+                C_Timer.After(delays[1],function() probe(1) end)
+            end
         end
         return
     end
     local mode = AutoGear.GetMode("quest")
     if mode == "off" then Publish(nil, "Quest automation off") return end
     local key = QuestKey()
+    if lastClaim and lastClaim.key==key and GetTime()-lastClaim.time<CLAIM_TIMEOUT and not interaction then
+        Publish(nil,"Previous reward claim awaiting confirmation. Choose manually if needed."); return
+    end
     if not interaction or interaction.key ~= key then
-        interaction = { key = key, started = GetTime(), tries = 0, nextTry = 0 }
+        interaction = { key = key, started = GetTime() }
     end
     local state = interaction
-    if InCombatLockdown() then Publish(nil, "Paused in combat") return end
+    if AG.InCombat() then Publish(nil, "Paused in combat") return end
     if state.stopped then return end
-    if state.tries > 0 and GetTime() < state.nextTry then return end
-    if state.tries >= MAX_TRIES then
-        state.stopped = true
-        Publish(nil, "Reward unconfirmed after 3 attempts. Choose it manually.")
+    if state.claimed then
+        if GetTime() >= state.claimed + CLAIM_TIMEOUT then
+            state.stopped=true
+            Publish(nil,"Reward claim unconfirmed. Choose it manually.")
+        end
         return
     end
-    local best, _, pending = ScoreChoices()
+    local best, _, pending, uncertain = ScoreChoices()
     state.waiting = pending
     if pending then
         local timeLeft = LOAD_TIMEOUT - (GetTime() - state.started)
@@ -106,35 +126,64 @@ function NS.OnQuestComplete(fromEvent)
         end
         return
     end
+    if uncertain then
+        Publish(best, "Eligible reward comparison incomplete. Choose manually.")
+        return
+    end
     if not best then Publish(nil, "No eligible reward upgrade. Choose a reward manually.") return end
-    if mode == "recommend" then
+    if mode == "recommend" or not AutoGear.CanAutomaticallyAct("quest", best) then
         if state.recommended ~= best.link then
             state.recommended = best.link
             AutoGear.Say("Recommended reward: " .. best.link)
         end
-        Publish(best, "Recommended reward")
+        Publish(best, mode == "automatic" and "Recommended reward (claim manually)" or "Recommended reward")
         return
     end
-    local claim = GetQuestReward or QuestChooseReward
-    if not claim or not (C_Timer and C_Timer.After) then
-        Publish(best, "Automatic reward claim unavailable")
-        return
+    local moneyOK,money=false,nil
+    if type(GetQuestMoneyToGet)=="function" then moneyOK,money=pcall(GetQuestMoneyToGet) end
+    -- Match Blizzard's handler: a successful nil or nonpositive amount is
+    -- no payment; an inaccessible value or failed API call is unknown.
+    if not moneyOK or not AG.Accessible(money) or (money~=nil and (type(money)~="number" or money~=money or money>0 or math.abs(money)==math.huge)) then
+        Publish(best,"Quest payment/confirmation not verified. Claim manually."); return
     end
-    state.tries = state.tries + 1
-    state.nextTry = GetTime() + RETRY_DELAY
-    lastClaim = { key = key, link = best.link, time = GetTime() }
-    Publish(best, "Claiming reward")
-    local ok, err = pcall(claim, best.index)
-    if not ok then AutoGear.Log("Quest reward error: " .. tostring(err)) end
-    if interaction == state then Schedule(state, RETRY_DELAY) end
+    if not key or type(GetQuestReward)~="function" or not (C_Timer and C_Timer.After) then
+        Publish(best,"Automatic reward claim unavailable"); return
+    end
+    if AG.SafeCall(GetQuestItemLink,"choice",best.index)~=best.link then
+        Publish(nil,"Reward choices changed. Choose manually."); return
+    end
+    local baseline=0
+    AG.EachBagSlot(function(_,_,link) if link==best.link then baseline=baseline+1 end end)
+    state.claimed=GetTime()
+    lastClaim={key=key,link=best.link,time=GetTime(),baseline=baseline}
+    Publish(best,"Claiming reward")
+    local ok,err=pcall(GetQuestReward,best.index)
+    if not ok then
+        state.stopped=true; lastClaim=nil
+        AG.Log("Quest reward error: "..tostring(err)); Publish(best,"Claim unavailable. Choose manually."); return
+    end
+    -- A successful Lua call is not confirmation; never repeat an irreversible claim.
+    if interaction==state then Schedule(state,CLAIM_TIMEOUT) end
 end
 
 function NS.OnQuestTurnedIn(id)
-    if lastClaim and lastClaim.key == id and GetTime() - lastClaim.time <= RETRY_DELAY then
-        AutoGear.Log("Quest: Turn-in confirmed - " .. lastClaim.link)
+    if lastClaim and lastClaim.key==id and GetTime()-lastClaim.time<=CLAIM_TIMEOUT+10 then
+        AutoGear.Log("Quest: Turn-in confirmed - "..lastClaim.link)
+        NS.ExpectedReward={link=lastClaim.link,baseline=lastClaim.baseline,expires=GetTime()+15}
     end
     lastClaim = nil
     NS.ResetQuestInteraction()
+    -- The reward is delivered by the client. Evaluate the real bag item,
+    -- not a quest link that may not yet exist in inventory. BAG_UPDATE_DELAYED
+    -- also schedules a scan if delivery is later than this event.
+    if NS.OnBagsChanged then NS.OnBagsChanged("QUEST_TURNED_IN") end
+end
+
+function NS.InvalidateQuest()
+    if not NS.QuestRewardOpen() then return end
+    if interaction and interaction.claimed then return end
+    interaction=nil
+    NS.OnQuestComplete()
 end
 
 function NS.OnQuestItemData()
@@ -144,13 +193,14 @@ function NS.OnQuestItemData()
 end
 
 function NS.TestQuest()
+    if AG.InCombat() then AG.Reply("Quest scoring paused in combat."); return end
     if not NS.QuestRewardOpen() then AutoGear.Reply("No quest reward choices open.") return end
-    local best, choices, pending = ScoreChoices()
+    local best, choices, pending, uncertain = ScoreChoices()
     for index, entry in ipairs(choices) do
         local action = entry.action
         local reason = entry.reason == "pending" and "Waiting for item data" or entry.reason
         local outcome = action and string.format("%+.1f (%s)", action.gain, action.source) or reason
-        AutoGear.Reply(string.format("[%d]%s %s - %s", index, not pending and action == best and best and " BEST" or "",
+        AutoGear.Reply(string.format("[%d]%s %s - %s", index, not pending and not uncertain and action == best and best and " BEST" or "",
             entry.link or "Unknown reward", outcome))
     end
 end

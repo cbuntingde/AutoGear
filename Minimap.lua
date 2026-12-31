@@ -38,7 +38,8 @@ local SHAPES = {
 }
 
 local function Angle()
-    return (AutoGearDB and AutoGearDB.minimapAngle) or 220
+    local angle=AutoGearDB and AutoGearDB.minimapAngle
+    return type(angle)=="number" and angle==angle and math.abs(angle)<math.huge and angle or 220
 end
 
 local function Place()
@@ -108,14 +109,7 @@ local function ShowTooltip(self)
         GameTooltip:AddLine("No spec set", 1, 0.4, 0.4)
     end
     if AutoGearDB then
-        local pawnLoaded = NS.Pawn and NS.Pawn.IsAvailable and NS.Pawn.IsAvailable()
-        if pawnLoaded and AutoGearDB.scaleName and NS.Pawn.ScaleLabel then
-            GameTooltip:AddLine("Scale: " .. NS.Pawn.ScaleLabel(AutoGearDB.scaleName), 0.75, 0.75, 0.75)
-        elseif pawnLoaded then
-            GameTooltip:AddLine("Scale: automatic", 0.75, 0.75, 0.75)
-        else
-            GameTooltip:AddLine("Weights: built-in (Pawn not loaded)", 0.75, 0.75, 0.75)
-        end
+        GameTooltip:AddLine(AutoGear.ScoringSource(), 0.75, 0.75, 0.75)
         GameTooltip:AddLine(string.format("Quest rewards: %s   Bags: %s",
             AutoGear.GetMode("quest"), AutoGear.GetMode("equip")), 0.6, 0.8, 0.6)
     end
@@ -125,9 +119,11 @@ local function ShowTooltip(self)
     GameTooltip:Show()
 end
 
-function MM.Init()
-    if btn or Minimap == nil then return end
-    btn = CreateFrame("Button", "AutoGearMinimapButton", Minimap)
+local ready,buildAttempt=false,0
+local function BuildButton()
+    if ready or Minimap == nil then return end
+    buildAttempt=buildAttempt+1
+    btn = CreateFrame("Button", "AutoGearMinimapButton"..(buildAttempt>1 and tostring(buildAttempt) or ""), Minimap)
     btn:SetSize(31, 31)
     btn:SetFrameStrata("MEDIUM")
     btn:SetFrameLevel(8)
@@ -193,11 +189,24 @@ function MM.Init()
         if angle and AutoGearDB then AutoGearDB.minimapAngle = angle end
         Place()
     end)
+    btn:SetScript("OnHide",function(self)
+        self:SetScript("OnUpdate",nil); self.isMouseDown=false; self:UnlockHighlight(); UpdateIconCoord()
+    end)
+    ready=true
     MM.Refresh()
 end
-
+function MM.Init()
+    if ready then return true end
+    local ok,err=pcall(BuildButton)
+    if not ok then
+        if btn then btn:Hide(); btn:SetScript("OnUpdate",nil) end
+        btn,icon=nil,nil; ready=false
+        AutoGear.Log("Minimap initialization failed: "..tostring(err))
+    end
+    return ready
+end
 function MM.Refresh()
-    if not btn then
+    if not ready then
         MM.Init() -- Minimap may not have existed at ADDON_LOADED
         if not btn then return end
     end

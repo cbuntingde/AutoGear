@@ -1,24 +1,22 @@
 # AutoGear (WoW Forever 1.60.1 / Interface 16001)
 
-Automatically gears your character for the spec **you** choose:
+Recommends gear for your chosen spec. Version 1.5.0 hardens **automatic quest reward selection and bag equipping** for eligible upgrades scored by the live LibForeverGear engine when the corresponding modes are Automatic. Pinned Pawn comparisons remain manual.
 
-- **Quest rewards** — when a quest offers a choice, AutoGear compares each eligible
-  option to your worn gear and can claim the best upgrade for your spec.
-- **Bag upgrades** — after loot, AutoGear scans your bags and equips the
-  single biggest upgrade (then converges on the rest via follow-up scans).
-- **Pawn integration** — Pawn scores are the source of truth whenever Pawn
-  can score the full comparison. Built-in per-spec weights score `GetItemStats()`
-  when Pawn cannot score all the items in that decision.
+- Quest and bag comparisons use exact live item links through LibForeverGear.
+- Pawn is optional; pin a Pawn scale only to compare results. Unpin to return to the shared engine.
+- Missing, unmodeled or restricted data must be reviewed manually; weapon item level is never substituted for DPS.
+- Automatic mode uses explicitly modeled live comparisons, not proof of fully validated EP. Incomplete quest comparisons and quests with payment/confirmation requirements remain manual. If the client refuses or does not confirm a claim, AutoGear does not retry blindly.
+- AutoGear defers bag scans in combat and requires confirmed actual bag binding/lock state, proficiency and uniqueness before automatic equipment changes.
+- See [1.60.1 remediation plan](doc/FOREVER-16001-REMEDIATION-2026-12-31.md) for the live acceptance gates.
 
 ## Requirements
 
-- WoW Forever client `1.60.1.x` (`_forever_`, Interface `16001`).
-- Optional but recommended: [Pawn](https://www.curseforge.com/wow/addons/pawn)
-  `2.14+` (Forever file, also Interface `16001`).
+- WoW Forever 1.60.1.x (Interface 16001).
+- LibForeverGear 0.2.2 (required) for shared recommendations; Pawn is optional for comparison.
 
 ## Install
 
-Copy this folder to:
+Install the standalone LibForeverGear 0.2.2 addon alongside AutoGear. Copy only runtime payload files referenced by the TOCs (and AutoGear media), not development docs/tests. The AutoGear destination is:
 
 ```text
 World of Warcraft/_forever_/Interface/AddOns/AutoGear
@@ -29,16 +27,22 @@ Use [BugSack + BugGrabber](https://www.curseforge.com/wow/addons/bugsack)
 to catch errors, and check `_forever_/WTF` for the `AutoGearDB` saved
 variable after a `/reload` (logout saves it to disk).
 
+## Client accuracy evidence (opt-in)
+
+Out of combat, run `/ag evidence capture`, then `/reload` to save current-build gear and combat-rating observations locally. Use `/ag evidence item <shift-click link>` for a particular item and `/ag evidence status` to check capture count. This does not upload anything or modify your gear. Full instructions: [Client evidence checkpoint](doc/CLIENT-EVIDENCE-2026-12-30.md).
+
 ## Usage
 
 | Command | What it does |
 |---|---|
 | `/ag status` | Character, spec, Pawn scale, toggles |
+| `/ag spec auto` | Follow active specialization when the Forever API can identify it |
 | `/ag spec <class> <spec>` | e.g. `/ag spec mage frost`, `/ag spec pal ret` — 28 specs, with Druid Feral split into Cat DPS and Bear tank (`/ag spec druid bear`) |
 | `/ag scale list` | Visible Pawn scales (localized names) |
 | `/ag scale <name>` / `/ag scale auto` | Pin a Pawn scale (localized or internal name) or follow the spec |
-| `/ag quest on\|off\|recommend` | Auto-pick best quest reward (default ON) |
-| `/ag equip on\|off\|recommend` | Auto-equip bag upgrades (default ON) |
+| `/ag quest on\|off\|recommend` | Configure quest reward mode (automatic for fully compared eligible rewards) |
+| `/ag equip on\|off\|recommend` | Configure bag upgrade mode (automatic for modeled live upgrades) |
+| `/ag armor preferred\|usable\|force` | Choose trained-tier policy (default preferred; no forced downgrade) |
 | `/ag binds on\|off` | Also auto-equip bind-on-equip (default OFF) |
 | `/ag weapons lock\|free` | Keep 1H+shield vs 2H setup (default lock) |
 | `/ag tools on\|off` | Never auto-equip skinning/fishing/etc. tools (default ON) |
@@ -62,7 +66,7 @@ that is what the server treats as unique; on other clients it is
 characters that share a first name and split one character across two
 profiles (the empty realm at login made that worse). Version 1.1.2 migrates
 those profiles into the full-name key once, preferring a profile whose spec
-matches the character's class and deleting the merged duplicates.
+matches the character's class. Schema 4 retains legacy profiles as recovery evidence.
 
 The first time a character is seen, its shared toggles (quest/equip/BoE/
 weapons/tools/tool hold/minimap/chat) are copied from another character of the same
@@ -73,7 +77,7 @@ The saved file now looks like:
 
 ```lua
 AutoGearDB = {
-  schema = 3,
+  schema = 4,
   activeKey = "Name Surname",
   chars = {
     ["Name Surname"] = { class = "HUNTER", specKey = "HUNTER_BM", ... },
@@ -90,7 +94,7 @@ AutoGearDB = {
   after a logout or `/reload` (SavedVariables only flush to disk then).
 - `/ag test` previews an upgrade and lists why items were skipped. The same
   breakdown appears in the Activity tab.
-- The reward picker only runs while the turn-in reward panel is open. Progress
+- The reward picker only runs while the turn-in reward panel is open. A completed turn-in triggers a fresh bag scan; bag mode and BoE/gear rules still control whether the delivered reward is equipped. Progress
   kills and loot do not trigger it: the quest APIs keep returning the last
   accepted quest, so checking the choice count alone was not enough.
 - A quest reward that can't be taken (bags full, lag) is retried every ~1.2 s
@@ -116,73 +120,14 @@ Right-click the minimap button to run `/ag test`; drag it to reposition.
 
 ## How it picks
 
-1. Pawn ready + scale chosen (pinned or auto-matched from your spec) →
-   `PawnGetItemData` + `PawnGetSingleValueFromItem`. Auto-matching reads the
-   scale's ClassID/SpecID metadata, so a Retribution paladin gets Pawn's
-   Retribution scale, not the first class scale.
-2. Otherwise → built-in weights for your spec (`Specs.lua`) over
-   `GetItemStats()`. Armor is read from `RESISTANCE0_NAME`; spell damage,
-   healing, mp5/hp5, and per-school damage use the client's current constant
-   names (normalized, so spelling drift doesn't zero a stat).
-3. Rewards/items that are not equipment (bags, tokens, "no item link" choices)
-   simply score nothing and are never picked. Gear is gated on equippability,
-   required level, armor type, and weapon proficiency: only the heaviest armor
-   tier the character has actually trained is used (cloth → leather → mail →
-   plate, so a hunter wears leather until mail and a paladin mail until plate).
-   Lighter tiers are skipped even though the client allows them, because
-   Forever grants its 5% primary-stat armor bonus only when every piece matches
-   the class's type. Cloaks and miscellaneous armor are exempt from the tier
-   gate. Weapons the character has never trained (a low-level paladin and a
-   two-handed sword) are skipped, because the client refuses the equip.
-   Weapon proficiency is read from the character's skill lines — the same
-   list the Skills tab shows and the client enforces — with the spellbook
-   passives as fallback, so a hunter without the Axes skill never tries an
-   axe even though `IsEquippableItem` says it fits. Relics are class-bound
-   (libram paladin, idol druid, totem shaman), and off-hand weapons are only
-   considered when the client reports dual-wield ability; held-in-off-hand
-   items stay allowed. Proficiency is class-wide on Forever — specs change
-   how gear is used, not what can be equipped. None of this reads the
-   client's "Usable" flag (false for ordinary gear on Forever).
-   When a class trains a heavier tier (mail at 40 for hunters/shamans, plate
-   for warriors/paladins), a worn piece still on the lighter tier is replaced
-   by any top-tier piece in the bags, even one with a lower raw score, so the
-   5% all-matching-set bonus is restored instead of waiting for a lucky drop.
-   The options panel, recommend-mode chat and `/ag test` label these as
-   `Armor tier upgrade`; the automatic equip message and `/ag log` show only
-   the item link.
-4. Quest: highest eligible gain over worn gear wins. If any choice is still
-   waiting for item data after a short wait or there is no eligible upgrade,
-   the choice stays manual. Gear above the character's current level stays
-   available for manual selection.
-5. Bags: highest gain over worn wins; 2H is compared against main+offhand
-   combined; fingers/trinkets against the weaker slot; never in combat
-   (`InCombatLockdown`), one equip per scan, bind-on-equip skipped unless
-   `/ag binds on`.
-6. Weapon setup stays put by default: a 2H never replaces your weapon+shield
-   (or vice versa) unless `/ag weapons free`.
-7. Profession tools (skinning knife, mining pick, fishing poles, …) are never
-   auto-equipped unless `/ag tools off`.
-8. Shields are only considered for warrior, paladin, and shaman, and only to
-   replace a shield already worn next to a one-hand weapon. Auto-equip and the
-   quest picker never start a sword-and-board setup, and never give a shield to
-   a dual-wielding or 2H character.
-9. A worn profession tool (fishing pole, skinning knife, …) is left alone
-   unless `/ag toolhold off`: while one is in a weapon slot, weapon candidates
-   are skipped with the reason `Profession tool equipped`, so the stowed
-   weapon is not swapped back mid-fishing. Armor, jewelry and quest picks keep
-   working, and normal weapon upgrades resume as soon as the tool is removed.
+1. LibForeverGear scores exact live item links by character profile and replacement slot.
+2. Explicitly pin a Pawn scale for a separate comparison; no mixing of score providers within a decision.
+3. Unknown item stats, DPS, set bonuses and item effects are manual checks. Current weights are heuristic and the catalog is build 70938, not build 71619.
 
 ## Limitations
 
-- Built-in weights score item stats. `GetItemStats` exposes no weapon DPS, so
-  without Pawn weapons are scored by item level instead (the candidate and the
-  worn weapon use the same proxy, so the per-slot comparison stays
-  consistent). That ranks higher item-level weapons above lower ones, but it
-  does not know one weapon is a better fit for your spec. With Pawn loaded,
-  the scale score includes weapon DPS and spec-specific value.
-- Regular one-handers can upgrade the off hand when dual wielding and exact
-  slot targeting is available. Automatic swaps consider one bag item at a
-  time, including the worn off hand in comparisons against two-hand weapons.
+- See the [accuracy audit](doc/LIBFOREVERGEAR-ACCURACY-AUDIT-2026-12-30.md) for work and release gates. Build 71619 data, client tests and validated effects/caps remain pending.
+- Ranks are estimates, not simulated DPS or mitigation. Unverified item effects and set bonuses are not scored; automatic selection and equipping use modeled live comparisons, not a validated production accuracy guarantee. An unresolved eligible quest choice prevents automatic reward claiming.
 
 ## Files
 

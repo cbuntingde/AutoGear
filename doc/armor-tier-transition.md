@@ -1,5 +1,7 @@
 # Armor tier transition: swapping into the class's top armor type
 
+> Historical 1.1.5 design. Superseded in 1.3.1: the default requires a positive score gain, forced tier transitions are opt-in, and the level-40 unlock requires positive training evidence. See [current accuracy audit](LIBFOREVERGEAR-ACCURACY-AUDIT-2026-12-30.md).
+
 Status: implemented in 1.1.5. The rule, the reason label and the offline
 checks below are in place. The in-game checks are still outstanding, and the
 5% set-bonus assumption the design rests on is still unverified.

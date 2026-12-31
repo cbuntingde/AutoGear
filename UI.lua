@@ -4,6 +4,7 @@ local AG = AutoGear
 NS.UI = {}
 local panel, header, sourceLabel, pages, tabs
 local refreshers = {}
+local activePage, initialized, buildAttempt = 1, false, 0
 local gold, muted = { 0.92, 0.78, 0.49 }, { 0.76, 0.71, 0.62 }
 
 local function Label(parent, text, x, y, font, color, width)
@@ -34,7 +35,7 @@ end
 
 local function Dropdown(parent, name, x, y, width, selected, choices, apply)
     if not (UIDropDownMenu_Initialize and UIDropDownMenu_CreateInfo) then return end
-    local frame = CreateFrame("Frame", "AutoGear" .. name, parent, "UIDropDownMenuTemplate")
+    local frame = CreateFrame("Frame", "AutoGear" .. name .. (buildAttempt>1 and tostring(buildAttempt) or ""), parent, "UIDropDownMenuTemplate")
     frame:SetPoint("TOPLEFT", x - 16, y)
     UIDropDownMenu_SetWidth(frame, width)
     UIDropDownMenu_Initialize(frame, function(_, level)
@@ -188,16 +189,17 @@ local modes = {
 }
 
 local function BuildSettings(page)
-    local content = ScrollArea(page, 0, 0, 442, 320, 568)
+    local content = ScrollArea(page, 0, 0, 442, 320, 624)
     Label(content, "Scoring", 0, 0, "GameFontNormal", gold)
     Divider(content, 0, -18, 437)
     Label(content, "Target spec", 0, -31)
-    Label(content, "Pawn scale", 224, -31)
+    Label(content, "Comparison provider", 224, -31)
     Dropdown(content, "Spec", 0, -46, 174, function()
-        return AutoGearDB and AutoGearDB.specKey
+        return AutoGearDB and (AutoGearDB.specAuto and "auto" or AutoGearDB.specKey)
     end, function(level, group)
-        local _, class = UnitClass("player")
-        local choices = {}
+        local class = AG.PlayerClass()
+        local choices = { }
+        if not level or level==1 then choices[#choices+1]={value="auto",label="Follow active spec"} end
         local seen = {}
         for _, spec in ipairs(NS.SPECS) do
             if not level or (level == 1 and spec.class == class) or (level == 2 and spec.class == group) then
@@ -213,11 +215,14 @@ local function BuildSettings(page)
             end
         end
         return choices
-    end, function(key) AG.SetSpec(NS.SPEC_BY_KEY[key]) end)
+    end, function(key)
+        if key=="auto" then AG.FollowSpec()
+        else AG.SetSpec(NS.SPEC_BY_KEY[key]) end
+    end)
     Dropdown(content, "Scale", 224, -46, 174, function()
         return AutoGearDB and AutoGearDB.scalePinned and AutoGearDB.scaleName or ""
     end, function()
-        local choices = { { value = "", label = "Auto (follow spec)" } }
+        local choices = { { value = "", label = "LibForeverGear" } }
         for _, name in ipairs(NS.Pawn.GetVisibleScales()) do
             choices[#choices + 1] = { value = name, label = NS.Pawn.ScaleLabel(name) }
         end
@@ -247,10 +252,18 @@ local function BuildSettings(page)
     Setting("equipBinds", "Allow Bind-on-Equip items", 0, -239)
     Setting("toolHold", "Keep worn tools equipped", 224, -239)
     Label(content, "Equipping can bind an item to this character.", 28, -267, "GameFontHighlightSmall", muted)
-    Label(content, "Protected slots", 0, -297, "GameFontNormal", gold)
+    Label(content, "Armor policy", 0, -287)
+    Dropdown(content, "ArmorPolicy", 0, -303, 174, AG.GetArmorPolicy, function()
+        return { { value = "preferred", label = "Preferred tier" },
+            { value = "usable", label = "Any usable tier" },
+            { value = "force", label = "Force preferred tier" } }
+    end, function(policy) AG.SetSetting("armorPolicy", policy) end)
+    local armor = Label(content, "", 224, -310, "GameFontHighlightSmall", muted, 208)
+    refreshers[#refreshers + 1] = function() armor:SetText("Trained tier: " .. AG.ArmorStatus()) end
+    Label(content, "Protected slots", 0, -353, "GameFontNormal", gold)
     for i, entry in ipairs(slots) do
         local id, name = entry[1], entry[2]
-        Checkbox(content, name, ((i - 1) % 3) * 146, -319 - math.floor((i - 1) / 3) * 26,
+        Checkbox(content, name, ((i - 1) % 3) * 146, -375 - math.floor((i - 1) / 3) * 26,
             function() return AutoGearDB and type(AutoGearDB.lockedSlots) == "table" and AutoGearDB.lockedSlots[id] end,
             function(value)
                 local locks = type(AutoGearDB.lockedSlots) == "table" and AutoGearDB.lockedSlots or {}
@@ -259,11 +272,11 @@ local function BuildSettings(page)
             end)
     end
 
-    Label(content, "Display", 0, -490, "GameFontNormal", gold)
-    Divider(content, 0, -508, 437)
-    Setting("minimapShown", "Show minimap button", 0, -519)
-    Setting("verbose", "Show chat messages", 224, -519)
-    Label(content, "Settings are saved per character.", 0, -551, "GameFontHighlightSmall", muted)
+    Label(content, "Display", 0, -546, "GameFontNormal", gold)
+    Divider(content, 0, -564, 437)
+    Setting("minimapShown", "Show minimap button", 0, -575)
+    Setting("verbose", "Show chat messages", 224, -575)
+    Label(content, "Settings are saved per character.", 0, -607, "GameFontHighlightSmall", muted)
 end
 
 local function BuildActivity(page)
@@ -277,6 +290,7 @@ local function BuildActivity(page)
         local summary = NS.ScanSummary()
         details:SetText(summary ~= "" and ("Latest scan  |  " .. summary) or "Scan bags to see skipped items and other details.")
         local log = AutoGearDB and AutoGearDB.log
+        if type(log)~="table" then log=nil end
         local newest = log and log[#log]
         if log == lastLog and newest == lastEntry and rows[1] then return end
         lastLog, lastEntry = log, newest
@@ -315,20 +329,20 @@ local function BuildActivity(page)
 end
 
 function NS.UI.Refresh()
-    if not panel or not header or not panel:IsShown() then return end
+    if not initialized or not panel or not header or not panel:IsShown() then return end
     local spec = AG.GetSpec()
     header:SetText(spec and (spec.className .. "  /  " .. spec.name) or "Choose your target spec")
     local db = AutoGearDB
-    local scale = db and db.scaleName
-    sourceLabel:SetText(NS.Pawn.IsAvailable() and scale and PawnCommon.Scales[scale]
-        and ("Pawn  /  " .. NS.Pawn.ScaleLabel(scale) .. (db.scalePinned and "  /  Pinned" or "  /  Auto"))
-        or "Built-in weights")
-    for _, refresh in ipairs(refreshers) do refresh() end
+    sourceLabel:SetText(AG.ScoringSource() .. " / " .. AG.AutomationStatus())
+    if AG.InCombat() then return end
+    for _, refresh in ipairs(refreshers[activePage] or {}) do refresh() end
 end
 
-function NS.UI.Init()
-    if panel then return end
-    panel = CreateFrame("Frame", "AutoGearOptions", UIParent, "BasicFrameTemplateWithInset")
+local function BuildPanel()
+    if initialized then return end
+    buildAttempt=buildAttempt+1
+    local panelName="AutoGearOptions"..(buildAttempt>1 and tostring(buildAttempt) or "")
+    panel = CreateFrame("Frame", panelName, UIParent, "BasicFrameTemplateWithInset")
     panel:SetSize(500, 462)
     panel:SetPoint("CENTER")
     panel:SetFrameStrata("DIALOG")
@@ -340,7 +354,7 @@ function NS.UI.Init()
     panel:SetScript("OnDragStop", panel.StopMovingOrSizing)
     panel.TitleText:SetText("AutoGear")
     panel:Hide()
-    if UISpecialFrames then table.insert(UISpecialFrames, "AutoGearOptions") end
+    if UISpecialFrames then table.insert(UISpecialFrames, panelName) end
     local icon = panel:CreateTexture(nil, "ARTWORK")
     icon:SetPoint("TOPLEFT", 20, -35)
     icon:SetSize(44, 44)
@@ -353,6 +367,7 @@ function NS.UI.Init()
 
     pages, tabs = {}, {}
     local function ShowPage(index)
+        activePage=index
         for i, page in ipairs(pages) do
             page:SetShown(i == index)
             tabs[i]:SetEnabled(i ~= index)
@@ -374,8 +389,13 @@ function NS.UI.Init()
         page:SetPoint("TOPLEFT", 20, -136)
         page:SetSize(460, 320)
         pages[index] = page
+        local all=refreshers
+        refreshers={}
         builders[index](page)
+        all[index]=refreshers
+        refreshers=all
     end
+    initialized=true
     ShowPage(1)
     panel:SetScript("OnShow", NS.UI.Refresh)
 
@@ -388,9 +408,21 @@ function NS.UI.Init()
     end
 end
 
+function NS.UI.Init()
+    if initialized then return true end
+    local ok,err=pcall(BuildPanel)
+    if not ok then
+        initialized=false
+        if panel then panel:Hide(); panel:SetScript("OnShow",nil) end
+        panel,header,sourceLabel,pages,tabs=nil,nil,nil,nil,nil
+        refreshers={}
+        AG.Log("Options initialization failed: "..tostring(err))
+        return false
+    end
+    return true
+end
 function AG.ToggleOptions()
-    NS.UI.Init()
-    panel:SetShown(not panel:IsShown())
+    if NS.UI.Init() and panel then panel:SetShown(not panel:IsShown()) end
 end
 
 function AutoGear_CompartmentClick()
