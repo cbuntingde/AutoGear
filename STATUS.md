@@ -12,7 +12,7 @@ Current state of the AutoGear repository. Last updated 2026-12-31.
 | License | MIT ([`LICENSE`](LICENSE)) |
 | Scorer posture | LibForeverGear catalog snapshot build 70938 is `stale, advisory only`; `GetAccuracyStatus().automatic == false` |
 | In-game acceptance of 1.5.0 | **Pending** — not performed on build 1.60.1.71619 |
-| Runtime deployment | **Source updated / runtime NOT updated** — see below |
+| Runtime deployment | **Source updated / runtime updated** — 12/12 AutoGear runtime files match source SHA-256 (verified 2026-12-31); client restart or `/reload` still needed to load the fresh files |
 
 ## Offline verification (2026-12-31)
 
@@ -34,15 +34,14 @@ Details and coverage in [docs/VALIDATION.md](docs/VALIDATION.md).
 
 Installed destination: `C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\AutoGear`. The library at `...\AddOns\LibForeverGear` matches its source for `LibForeverGear.toc`, `Core.lua`, `Live.lua` and `Evidence.lua` (its `LICENSE` is not part of the game install requirement and was not copied).
 
-At the time of this baseline `Wow.exe` was running (PID 35396), so the installed AutoGear directory was not modified. Comparison against source:
+At the time of the documentation baseline `Wow.exe` was running and the installed directory was left untouched. On 2026-12-31, with owner authorization, the runtime payload was synced while `Wow.exe` (PID 35396) was still running: the existing folder was backed up to the ignored `.local/runtime-backup-20261231/` and the 12 runtime files were copied from the source. `Wow.exe` was not restarted, so the running session still holds the previously loaded (content-identical) Lua until the next `/reload` or client restart.
 
-| File | State |
+| File | SHA-256 parity |
 | --- | --- |
-| `AutoGear.toc`, `AutoGear_Camelot.toc`, `Core.lua`, `Equip.lua`, `Evidence.lua`, `Minimap.lua`, `PawnBridge.lua`, `Quest.lua`, `Specs.lua`, `UI.lua` | Content-equal after ignoring line endings, but SHA-256 differs: installed copies still use CRLF, source is now LF (`.gitattributes`) |
-| `Media/AutoGearIcon.tga` | SHA-256 identical |
-| `LICENSE` | Missing in the installed directory |
+| `AutoGear.toc`, `AutoGear_Camelot.toc`, `Core.lua`, `Equip.lua`, `Evidence.lua`, `Minimap.lua`, `PawnBridge.lua`, `Quest.lua`, `Specs.lua`, `UI.lua`, `LICENSE` | Match (11/11, LF line endings) |
+| `Media/AutoGearIcon.tga` | Match |
 
-No functional difference exists in the installed Lua (only line endings), but byte parity is pending. After closing WoW, re-install from the bundle or copy the runtime payload (`docs/INSTALLATION.md`) and re-run the hash verification script there; then update this section to byte-for-byte match.
+Installed file list is exactly the 12 runtime files (both TOCs, 8 Lua files, `LICENSE`, `Media/AutoGearIcon.tga`); no development files are present. The sibling `AddOns/LibForeverGear` still matches its source for `LibForeverGear.toc`, `Core.lua`, `Live.lua` and `Evidence.lua`; its `LICENSE` is not copied into the game directory because it is not needed to load.
 
 ## Repository
 
@@ -72,9 +71,8 @@ The uncompressed payload of the CI bundle is identical to the local Windows buil
 - **In-game acceptance on build 1.60.1.71619** (remediation plan acceptance gate): quest and bag automatic paths, payment/confirmation guards, refusal backoff, combat pause/resume, taint/protected-action check with BugSack/BugGrabber, `/ag status` accuracy line, localized clients, SavedVariables persistence and full-bag performance. Checklist in [docs/VALIDATION.md](docs/VALIDATION.md#pending-live-and-accuracy-checks).
 - **Data refresh**: LibForeverGear catalog is a build-70938 snapshot with heuristic weights; refresh from an authorized build-71619-or-newer snapshot (sibling generator in `ForeverAuction/tools/geargen/`) before describing scores as current-build or validated. AutoGear documentation must keep the advisory wording until then.
 - **Genuine in-game screenshots**: none yet; the banner and diagrams are original illustrations. Capture guidance in [docs/images/README.md](docs/images/README.md).
-- **Runtime byte parity**: re-sync the installed directory when WoW is closed (above).
 - No GitHub release or tag has been published; when one is made, attach the runtime bundle as a pre-release while in-game validation is pending.
 
 ## Next action
 
-Close WoW, perform the in-game checklist in [docs/VALIDATION.md](docs/VALIDATION.md), re-sync the installed runtime and record results here. Separately, refresh the LibForeverGear catalog for build 71619 from an authorized snapshot.
+`/reload` or restart WoW so the synced runtime files load, then perform the in-game checklist in [docs/VALIDATION.md](docs/VALIDATION.md) and record results here. Separately, refresh the LibForeverGear catalog for build 71619 from an authorized snapshot.
