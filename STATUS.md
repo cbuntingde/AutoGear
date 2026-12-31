@@ -44,6 +44,26 @@ At the time of this baseline `Wow.exe` was running (PID 35396), so the installed
 
 No functional difference exists in the installed Lua (only line endings), but byte parity is pending. After closing WoW, re-install from the bundle or copy the runtime payload (`docs/INSTALLATION.md`) and re-run the hash verification script there; then update this section to byte-for-byte match.
 
+## Repository
+
+| Field | Value |
+| --- | --- |
+| URL | <https://github.com/cbuntingde/AutoGear> (public) |
+| Default branch | `main` |
+| License | MIT (detected by GitHub) |
+| Description | Quest reward and bag upgrade recommendations for World of Warcraft: Forever 1.60.1 (Interface 16001), scored live by LibForeverGear, with optional Pawn comparison. |
+| Topics | `addon`, `gear-optimizer`, `interface-16001`, `lua`, `lua51`, `pawn`, `world-of-warcraft`, `wow-addon`, `wow-forever` |
+| Homepage | not set |
+| Commits | `d2488fb` (1.5.0 hardening), `4daf26d` (documentation baseline) |
+| Releases / tags | None published. When one is requested, attach the runtime bundle as a pre-release while in-game validation is pending. |
+| CI workflow | `.github/workflows/validate.yml` ("Validate addon"), `contents: read`, no secrets |
+
+## Continuous integration (GitHub Actions)
+
+| Run | Commit | Result |
+| --- | --- | --- |
+| [`52979492136`](https://github.com/cbuntingde/AutoGear/actions/runs/52979492136) | `4daf26d` | Pass — syntax 8/8 files; 41 / 20 / 16 / 345 checks (ForeverAuction cross-consumer block skipped as documented); bundle 29 files verified, Linux Python 3.15.3 compressed SHA-256 `533a210fb4e291b0de9b10650179aa8beed2e6856b826f19abbdde0b810450af` (uncompressed payload identical to the local Windows build `faa1eb6a…`; compressed hashes differ because of the platform zlib) |
+
 ## Pending work and blockers
 
 - **In-game acceptance on build 1.60.1.71619** (remediation plan acceptance gate): quest and bag automatic paths, payment/confirmation guards, refusal backoff, combat pause/resume, taint/protected-action check with BugSack/BugGrabber, `/ag status` accuracy line, localized clients, SavedVariables persistence and full-bag performance. Checklist in [docs/VALIDATION.md](docs/VALIDATION.md#pending-live-and-accuracy-checks).

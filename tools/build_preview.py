@@ -72,5 +72,5 @@ def main():
             for name,data in entries.items():
                 if bundle.read(name)!=data: raise ValueError(f"archive payload mismatch: {name}")
         candidate.replace(output)
-    print(f"Verified preview: {output} ({len(entries)} runtime files, SHA256 {hashlib.sha256(output.read_bytes()).hexdigest()})")
+    print(f"Verified preview: {output} ({len(entries)} runtime files, {output.stat().st_size} bytes, SHA256 {hashlib.sha256(output.read_bytes()).hexdigest()})")
 if __name__=="__main__": main()

@@ -59,7 +59,9 @@ The workflow uses read-only permissions and requires no secrets.
 | `python tools/build_preview.py --replace` | Pass — `dist/AutoGear-1.5.0-LibForeverGear-0.2.2.zip`, 29 files, 983,713 bytes, SHA-256 `faa1eb6a6dc853110ed07064bdc5730a20223be234b18b022f45f43c8938fe61`, archive and byte equality verified |
 | Installed runtime comparison | Recorded in [STATUS.md](../STATUS.md) — content-equal to source, but byte parity is pending: the installed text files still have CRLF endings and `LICENSE` is not yet copied while Wow.exe is running |
 
-GitHub Actions results are recorded in [STATUS.md](../STATUS.md) once the repository is pushed.
+The bundle's uncompressed file list and bytes are identical on every platform, but the compressed ZIP bytes (and therefore size and SHA-256) depend on the Python/zlib build. CI (Linux, Python 3.15.3) builds and verifies the same 29-file archive with its own compressed hash; both are recorded in [STATUS.md](../STATUS.md).
+
+GitHub Actions results are recorded in [STATUS.md](../STATUS.md) once the repository is pushed. The first CI run on commit `4daf26d` (run `52979492136`) completed successfully; CI reported 41, 20, 16 and 345 checks (with the ForeverAuction skip notice) and verified the 29-file bundle with compressed SHA-256 `533a210fb4e291b0de9b10650179aa8beed2e6856b826f19abbdde0b810450af`.
 
 ## Pending live and accuracy checks
 
