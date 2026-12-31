@@ -1,0 +1,62 @@
+name: Validate addon
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out AutoGear
+        uses: actions/checkout@v4
+        with:
+          path: AutoGear
+
+      - name: Check out pinned LibForeverGear 0.2.2
+        uses: actions/checkout@v4
+        with:
+          repository: cbuntingde/LibForeverGear
+          ref: da75383df78d0b6516543db8bfada6f180cc2716
+          path: LibForeverGear
+
+      - name: Install Lua 5.1
+        run: sudo apt-get update && sudo apt-get install -y lua5.1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Syntax check TOC-listed Lua files
+        working-directory: AutoGear
+        run: |
+          set -e
+          for file in $(grep -E '^[^#[:space:]].*\.lua[[:space:]]*$' AutoGear.toc); do
+            echo "luac5.1 -p $file"
+            luac5.1 -p "$file"
+          done
+
+      - name: Run armor checks
+        working-directory: AutoGear
+        run: lua5.1 tests/armor.lua
+
+      - name: Run evidence capture checks
+        working-directory: AutoGear
+        run: lua5.1 tests/evidence.lua
+
+      - name: Run remediation checks
+        working-directory: AutoGear
+        run: lua5.1 tests/remediation.lua
+
+      - name: Run shared scoring checks
+        working-directory: AutoGear
+        run: lua5.1 tests/shared_scoring.lua
+
+      - name: Build and verify runtime bundle
+        working-directory: AutoGear
+        run: python3 tools/build_preview.py --replace

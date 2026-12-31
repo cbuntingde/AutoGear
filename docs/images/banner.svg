@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" role="img" aria-label="AutoGear banner">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#181b1f"/><stop offset="1" stop-color="#0b0c0e"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.15" cy="0.5" r="0.45">
+      <stop offset="0" stop-color="#e8ba66" stop-opacity="0.14"/><stop offset="1" stop-color="#e8ba66" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="0.16" cy="0.4" r="0.28">
+      <stop offset="0" stop-color="#91d9a1" stop-opacity="0.14"/><stop offset="1" stop-color="#91d9a1" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1280" height="360" fill="url(#bg)"/>
+  <rect width="1280" height="360" fill="url(#glow)"/>
+  <rect width="1280" height="360" fill="url(#glow2)"/>
+  <rect x="18" y="18" width="1244" height="324" rx="18" fill="none" stroke="#5e4d36" stroke-width="3"/>
+  <rect x="27" y="27" width="1226" height="306" rx="13" fill="none" stroke="#78603a" stroke-width="1"/>
+  <polygon points="178.0,97.0 189.6,76.7 201.1,78.6 205.4,101.7 214.0,105.2 233.3,91.9 242.8,98.7 236.7,121.3 242.9,128.3 266.1,124.7 271.7,134.9 256.3,152.6 258.9,161.5 281.3,168.4 282.0,180.0 260.5,189.3 258.9,198.5 276.2,214.3 271.7,225.1 248.3,224.2 242.9,231.7 251.5,253.5 242.8,261.3 222.2,250.3 214.0,254.8 212.3,278.2 201.1,281.4 187.3,262.5 178.0,263.0 166.4,283.3 154.9,281.4 150.6,258.3 142.0,254.8 122.7,268.1 113.2,261.3 119.3,238.7 113.1,231.7 89.9,235.3 84.3,225.1 99.7,207.4 97.1,198.5 74.7,191.6 74.0,180.0 95.5,170.7 97.1,161.5 79.8,145.7 84.3,134.9 107.7,135.8 113.1,128.3 104.5,106.5 113.2,98.7 133.8,109.7 142.0,105.2 143.7,81.8 154.9,78.6 168.7,97.5" fill="#14171b" stroke="#e8ba66" stroke-width="3"/><circle cx="178" cy="180" r="64" fill="#1b1e23" stroke="#78603a" stroke-width="2"/><polygon points="143.0,153.0 178.0,143.0 213.0,153.0 209.0,209.0 178.0,222.0 147.0,209.0" fill="#2d261b" stroke="#e8ba66" stroke-width="2"/><polygon points="178.0,152.0 203.0,178.0 189.0,178.0 189.0,208.0 167.0,208.0 167.0,178.0 153.0,178.0" fill="#284a34" stroke="#91d9a1" stroke-width="3"/>
+  <text x="336" y="152" font-family="Georgia, 'DejaVu Serif', serif" font-weight="700" font-size="80" fill="#f0e8d9">AutoGear</text>
+  <line x1="340" y1="196" x2="1124" y2="196" stroke="#5e4d36"/>
+  <text x="340" y="240" font-family="Georgia, 'DejaVu Serif', serif" font-size="25" fill="#b8b8b0">Quest reward and bag upgrade recommendations for your spec</text>
+  <text x="340" y="268" font-family="Consolas, monospace" font-weight="700" font-size="15" fill="#e8ba66">World of Warcraft: Forever 1.60.1  ·  Interface 16001  ·  Lua 5.1</text>
+  <rect x="340" y="288" width="96" height="28" rx="14" fill="#1b1d21" stroke="#5e4d36"/><text x="353" y="307" font-family="Consolas, monospace" font-size="13" fill="#b8b8b0">9 classes</text><rect x="446" y="288" width="96" height="28" rx="14" fill="#1b1d21" stroke="#5e4d36"/><text x="459" y="307" font-family="Consolas, monospace" font-size="13" fill="#b8b8b0">28 specs</text><rect x="552" y="288" width="138" height="28" rx="14" fill="#1b1d21" stroke="#5e4d36"/><text x="565" y="307" font-family="Consolas, monospace" font-size="13" fill="#b8b8b0">quest + bags</text>
+  <rect x="700" y="288" width="272" height="28" rx="14" fill="#2e2416" stroke="#e8ba66"/>
+  <text x="713" y="307" font-family="Consolas, monospace" font-weight="700" font-size="13" fill="#ffe9be">Version 1.5.0  ·  MIT  ·  advisory</text>
+</svg>

@@ -1,17 +1,26 @@
-# Auto-detect text files, normalize line endings on commit
-* text=auto
+* text=auto eol=lf
 
-# WoW addon sources are text
-*.lua text
-*.toc text
-*.xml text
-*.md text
-*.txt text
+# AutoGear runtime and tooling sources are text
+*.lua text eol=lf
+*.toc text eol=lf
+*.xml text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.yml text eol=lf
+*.py text eol=lf
+*.json text eol=lf
+*.svg text eol=lf
+*.ps1 text eol=crlf
 
 # WoW textures and binaries
 *.blp binary
 *.tga binary
+*.png binary
+*.jpg binary
 *.mp3 binary
 *.ogg binary
 *.m2 binary
 *.wmo binary
+*.zip binary
+*.7z binary
+*.rar binary

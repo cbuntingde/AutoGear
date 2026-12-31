@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="520" viewBox="0 0 1060 520" role="img" aria-label="AutoGear gear decision flow">
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+      <path d="M0,0 L8,3 L0,6 Z" fill="#b8b8b0"/>
+    </marker>
+    <style>
+      .box { fill: #1b1d21; stroke: #5e4d36; stroke-width: 1.5; }
+      .title { font-family: Georgia, 'DejaVu Serif', serif; font-weight: 700; fill: #f0e8d9; }
+      .body { font-family: Georgia, 'DejaVu Serif', serif; fill: #b8b8b0; }
+      .mono { font-family: Consolas, 'DejaVu Sans Mono', monospace; fill: #e8ba66; }
+      .flow { stroke: #b8b8b0; stroke-width: 1.5; fill: none; marker-end: url(#arrow); }
+      .abstain { fill: #2a1f1d; stroke: #96503e; stroke-width: 1.2; }
+    </style>
+  </defs>
+  <rect width="1060" height="520" fill="#111214"/>
+  <text x="530" y="40" text-anchor="middle" class="title" font-size="22">Gear decision flow</text>
+  <text x="530" y="64" text-anchor="middle" class="body" font-size="13">From an exact item link to a manual hint, a recommendation, or a gated modeled-live action</text>
+  <rect x="40" y="110" width="170" height="176" rx="8" class="box"/><text x="52" y="136" class="title" font-size="15">Exact item link</text><text x="52" y="158" class="body" font-size="11.5">|Hitem:...|h from a</text><text x="52" y="175" class="body" font-size="11.5">bag slot, worn slot</text><text x="52" y="192" class="body" font-size="11.5">or quest reward</text><text x="52" y="209" class="body" font-size="11.5">choice; never title</text><text x="52" y="226" class="body" font-size="11.5">or base id alone</text><rect x="240" y="110" width="170" height="176" rx="8" class="box"/><text x="252" y="136" class="title" font-size="15">Eligibility</text><text x="252" y="158" class="body" font-size="11.5">equippable, level,</text><text x="252" y="175" class="body" font-size="11.5">armor tier + weapon</text><text x="252" y="192" class="body" font-size="11.5">skill, profession</text><text x="252" y="209" class="body" font-size="11.5">tool, BoE, bag</text><text x="252" y="226" class="body" font-size="11.5">lock/bind, unique,</text><text x="252" y="243" class="body" font-size="11.5">protected slots</text><rect x="440" y="110" width="170" height="176" rx="8" class="box"/><text x="452" y="136" class="title" font-size="15">Live score</text><text x="452" y="158" class="body" font-size="11.5">LibForeverGear</text><text x="452" y="175" class="body" font-size="11.5">GetProfile +</text><text x="452" y="192" class="body" font-size="11.5">ScoreLiveItem on the</text><text x="452" y="209" class="body" font-size="11.5">exact link; or a</text><text x="452" y="226" class="body" font-size="11.5">pinned Pawn scale</text><text x="452" y="243" class="body" font-size="11.5">for comparison only</text><rect x="640" y="110" width="170" height="176" rx="8" class="box"/><text x="652" y="136" class="title" font-size="15">Action gate</text><text x="652" y="158" class="body" font-size="11.5">mode = automatic,</text><text x="652" y="175" class="body" font-size="11.5">source is LibForever-</text><text x="652" y="192" class="body" font-size="11.5">Gear advisory,</text><text x="652" y="209" class="body" font-size="11.5">modeled-live, earned</text><text x="652" y="226" class="body" font-size="11.5">eligibility, matching</text><text x="652" y="243" class="body" font-size="11.5">spec, gain > 0</text><rect x="840" y="110" width="170" height="176" rx="8" class="box"/><text x="852" y="136" class="title" font-size="15">Outcome</text><text x="852" y="158" class="body" font-size="11.5">Manual: review it</text><text x="852" y="175" class="body" font-size="11.5">Recommend: chat/log</text><text x="852" y="192" class="body" font-size="11.5">Automatic: equip or</text><text x="852" y="209" class="body" font-size="11.5">claim, then verify</text><text x="852" y="226" class="body" font-size="11.5">(paused in combat)</text><path d="M210 196 H236" class="flow"/><path d="M410 196 H436" class="flow"/><path d="M610 196 H636" class="flow"/><path d="M810 196 H836" class="flow"/>
+  <rect x="40" y="326" width="490" height="112" rx="8" class="abstain"/>
+  <text x="60" y="352" class="title" font-size="15">Abstain or stay manual when...</text>
+  <text x="60" y="374" class="body" font-size="12">Item data missing or loading · bag locked or state unavailable</text>
+  <text x="60" y="392" class="body" font-size="12">Unmodeled effect, set, enchant or trinket · Pawn scale pinned</text>
+  <text x="60" y="410" class="body" font-size="12">Incomplete quest comparison · in combat (paused) · not Forever</text>
+  <text x="60" y="428" class="body" font-size="12">Unconfirmed claim or equip is never retried blindly</text>
+  <rect x="550" y="326" width="470" height="112" rx="8" class="box"/>
+  <text x="570" y="352" class="title" font-size="15">Guard rails</text>
+  <text x="570" y="374" class="body" font-size="12">One equip per scan; target revalidated right before acting</text>
+  <text x="570" y="392" class="body" font-size="12">BoE off by default · skipped tools · worn tools kept</text>
+  <text x="570" y="410" class="body" font-size="12">Equip refusal backoff 2, 4, 8, 16 up to 30 minutes</text>
+  <text x="570" y="428" class="body" font-size="12">Level or skill change resets backoff and scan state</text>
+  <text x="530" y="466" text-anchor="middle" class="body" font-size="12">Action fields: link, slot, worn, gain, source, note, eligibility, confidence, reason</text>
+  <text x="530" y="486" text-anchor="middle" class="mono" font-size="11.5">confidence = modeled-live only for complete live LibForeverGear comparisons</text>
+  <text x="530" y="510" text-anchor="middle" class="body" font-size="11">Illustration of AutoGear 1.5.0 behavior; not a screenshot of the in-game interface.</text>
+</svg>

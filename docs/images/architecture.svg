@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="780" viewBox="0 0 1120 780" role="img" aria-label="AutoGear architecture diagram">
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+      <path d="M0,0 L8,3 L0,6 Z" fill="#b8b8b0"/>
+    </marker>
+    <style>
+      .box { fill: #1b1d21; stroke: #5e4d36; stroke-width: 1.5; }
+      .inner { fill: #22252a; stroke: #3d4550; stroke-width: 1; }
+      .title { font-family: Georgia, 'DejaVu Serif', serif; font-weight: 700; fill: #f0e8d9; }
+      .body { font-family: Georgia, 'DejaVu Serif', serif; fill: #b8b8b0; }
+      .mono { font-family: Consolas, 'DejaVu Sans Mono', monospace; fill: #e8ba66; font-weight: 700; }
+      .flow { stroke: #b8b8b0; stroke-width: 1.5; fill: none; marker-end: url(#arrow); }
+      .dash { stroke: #78603a; stroke-width: 1.2; stroke-dasharray: 5 4; fill: none; }
+    </style>
+  </defs>
+  <rect width="1120" height="780" fill="#111214"/>
+  <text x="560" y="40" text-anchor="middle" class="title" font-size="24">AutoGear architecture</text>
+  <text x="560" y="64" text-anchor="middle" class="body" font-size="14">Client events and player commands flow through AutoGear modules to a guarded decision (documentation illustration)</text>
+
+  <rect x="40" y="90" width="320" height="108" rx="8" class="box"/>
+  <text x="60" y="116" class="title" font-size="16">WoW Forever client</text>
+  <text x="60" y="138" class="body" font-size="12">Events: QUEST_COMPLETE, QUEST_TURNED_IN,</text>
+  <text x="60" y="155" class="body" font-size="12">BAG_UPDATE_DELAYED, PLAYER_EQUIPMENT_CHANGED,</text>
+  <text x="60" y="172" class="body" font-size="12">SPELLS_CHANGED, SKILL_LINES_CHANGED,</text>
+  <text x="60" y="189" class="body" font-size="12">PLAYER_LOGIN, PLAYER_REGEN_ENABLED, spec events</text>
+
+  <rect x="400" y="90" width="320" height="108" rx="8" class="box"/>
+  <text x="420" y="116" class="title" font-size="16">Player UI and commands</text>
+  <text x="420" y="138" class="body" font-size="12">/ag and /autogear slash commands</text>
+  <text x="420" y="155" class="body" font-size="12">Options panel: Overview / Settings / Activity</text>
+  <text x="420" y="172" class="body" font-size="12">Minimap button: click, right-click test, drag</text>
+  <text x="420" y="189" class="body" font-size="12">Addon compartment entry; Settings canvas entry</text>
+
+  <rect x="760" y="90" width="320" height="108" rx="8" class="box"/>
+  <text x="780" y="116" class="title" font-size="16">Scoring dependencies</text>
+  <text x="780" y="138" class="body" font-size="12">LibForeverGear 0.2.2 (required): GetProfile,</text>
+  <text x="780" y="155" class="body" font-size="12">ScoreLiveItem, GetAccuracyStatus, evidence capture</text>
+  <text x="780" y="172" class="body" font-size="12">Pawn (optional): comparison only, never automatic</text>
+  <text x="780" y="189" class="mono" font-size="11">Required library stays advisory (automatic = false)</text>
+
+  <path d="M200 198 V256" class="flow"/>
+  <path d="M560 198 V256" class="flow"/>
+  <path d="M920 198 V256" class="flow"/>
+
+  <rect x="40" y="252" width="1040" height="176" rx="10" class="box"/>
+  <text x="62" y="278" class="title" font-size="18">AutoGear 1.5.0 modules (Interface 16001, Lua 5.1, strict 5.1 syntax)</text>
+  <rect x="62" y="294" width="156" height="116" rx="6" class="inner"/><text x="72" y="316" class="mono" font-size="13">Core.lua</text><text x="72" y="336" class="body" font-size="10.5">settings, schema 4</text><text x="72" y="351" class="body" font-size="10.5">event routing, log</text><text x="72" y="366" class="body" font-size="10.5">scorer selection</text><text x="72" y="381" class="body" font-size="10.5">CanAutomaticallyAct</text><text x="72" y="396" class="body" font-size="10.5">/ag commands</text><rect x="230" y="294" width="156" height="116" rx="6" class="inner"/><text x="240" y="316" class="mono" font-size="13">Quest.lua</text><text x="240" y="336" class="body" font-size="10.5">QUEST_COMPLETE /</text><text x="240" y="351" class="body" font-size="10.5">QUEST_TURNED_IN picker</text><text x="240" y="366" class="body" font-size="10.5">complete comparison</text><text x="240" y="381" class="body" font-size="10.5">payment guard</text><text x="240" y="396" class="body" font-size="10.5">bounded claim state</text><rect x="398" y="294" width="156" height="116" rx="6" class="inner"/><text x="408" y="316" class="mono" font-size="13">Equip.lua</text><text x="408" y="336" class="body" font-size="10.5">BAG_UPDATE_DELAYED</text><text x="408" y="351" class="body" font-size="10.5">eligibility + bag state</text><text x="408" y="366" class="body" font-size="10.5">equip then verify</text><text x="408" y="381" class="body" font-size="10.5">refusal backoff</text><text x="408" y="396" class="body" font-size="10.5">tool / weapon locks</text><rect x="566" y="294" width="156" height="116" rx="6" class="inner"/><text x="576" y="316" class="mono" font-size="13">UI.lua</text><text x="576" y="336" class="body" font-size="10.5">Options panel:</text><text x="576" y="351" class="body" font-size="10.5">Overview, Settings,</text><text x="576" y="366" class="body" font-size="10.5">Activity tabs;</text><text x="576" y="381" class="body" font-size="10.5">Settings canvas entry</text><text x="576" y="396" class="body" font-size="10.5">Scan Bags preview</text><rect x="734" y="294" width="156" height="116" rx="6" class="inner"/><text x="744" y="316" class="mono" font-size="13">Minimap.lua</text><text x="744" y="336" class="body" font-size="10.5">minimap button</text><text x="744" y="351" class="body" font-size="10.5">(open / test / drag)</text><text x="744" y="366" class="body" font-size="10.5">addon compartment</text><text x="744" y="381" class="body" font-size="10.5">shape-aware position</text><text x="744" y="396" class="body" font-size="10.5">saved angle</text><rect x="902" y="294" width="156" height="116" rx="6" class="inner"/><text x="912" y="316" class="mono" font-size="13">PawnBridge /</text><text x="912" y="336" class="body" font-size="10.5">safe optional Pawn calls;</text><text x="912" y="351" class="body" font-size="10.5">AGE1: opt-in capture</text><text x="912" y="366" class="body" font-size="10.5">out of combat only;</text><text x="912" y="381" class="body" font-size="10.5">read-only observation</text><text x="912" y="396" class="body" font-size="10.5">of cached item data</text>
+
+  <path d="M280 474 V432" class="flow"/>
+  <path d="M840 428 V470" class="flow"/>
+
+  <rect x="40" y="474" width="500" height="122" rx="8" class="box"/>
+  <text x="60" y="500" class="title" font-size="15">Client API boundary (guarded reads)</text>
+  <text x="60" y="522" class="body" font-size="12">C_Item.GetItemInfo / GetItemInfoInstant / GetItemStats</text>
+  <text x="60" y="540" class="body" font-size="12">C_Container.GetContainerItemInfo · GetItemUniquenessByID</text>
+  <text x="60" y="558" class="body" font-size="12">C_SpecializationInfo · GetQuestReward / GetQuestMoneyToGet</text>
+  <text x="60" y="576" class="mono" font-size="11">issecretvalue / canaccessvalue guards; pcall-safe reads</text>
+  <text x="60" y="592" class="body" font-size="11">Target: Forever 1.60.1 build 1.60.1.71619 (verified installed build)</text>
+
+  <rect x="580" y="474" width="500" height="122" rx="8" class="box"/>
+  <text x="600" y="500" class="title" font-size="15">Decision outcomes</text>
+  <text x="600" y="521" class="body" font-size="11.5">Manual comparison (default safe) · Recommend (chat, log, preview)</text>
+  <text x="600" y="538" class="body" font-size="11.5">Automatic (explicit opt-in, modeled-live only): LibForeverGear source,</text>
+  <text x="600" y="555" class="body" font-size="11.5">complete comparison, confirmed eligibility, matching spec and class,</text>
+  <text x="600" y="572" class="body" font-size="11.5">positive finite gain, accessible accuracy status</text>
+  <text x="600" y="590" class="mono" font-size="11">In combat: paused · unconfirmed claim: never retried blindly</text>
+
+  <rect x="40" y="628" width="1040" height="106" rx="8" class="box"/>
+  <text x="60" y="654" class="title" font-size="15">Per-character SavedVariables (flushed on /reload or logout)</text>
+  <text x="60" y="676" class="body" font-size="12">AutoGearDB schema 4 — spec, Pawn scale, quest/equip modes, armor policy, protected slots, log (120 lines)</text>
+  <text x="60" y="695" class="body" font-size="12">AutoGearEvidenceDB — up to 8 opt-in AGE1: Base64 JSON captures; nothing is uploaded automatically</text>
+  <text x="60" y="714" class="mono" font-size="11.5">Scoring data is advisory: catalog snapshot build 70938 vs target/installed 71619; heuristic weights</text>
+
+  <text x="560" y="762" text-anchor="middle" class="body" font-size="11.5">Illustration of the 1.5.0 source layout; offline mocks only, in-game acceptance on build 71619 is pending.</text>
+</svg>

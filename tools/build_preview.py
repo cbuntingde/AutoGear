@@ -1,7 +1,10 @@
-"""Build the opt-in accuracy preview from canonical addon manifests.
+"""Build the runtime bundle from canonical addon manifests.
 
-Only TOC-listed runtime sources and the AutoGear icon enter the archive.
-The game install is never touched; close WoW before manually installing both addons.
+Only TOC-listed runtime sources, the AutoGear icon and the MIT LICENSE of each
+addon enter the archive. Both AutoGear and LibForeverGear must be checked out
+as sibling directories of this repository's parent (the addon collection root).
+The game install is never touched; close WoW before manually installing both
+addons.
 """
 from pathlib import Path, PurePosixPath
 import hashlib
@@ -40,6 +43,10 @@ def payload(addon):
         key=f"{addon}/{rel.as_posix()}"
         if key in entries: raise ValueError(f"duplicate manifest path {name}")
         entries[key]=path.read_bytes()
+    license_path=(base/"LICENSE").resolve(strict=True)
+    if not license_path.is_relative_to(base.resolve()) or not license_path.is_file():
+        raise ValueError(f"invalid {addon} LICENSE")
+    entries[f"{addon}/LICENSE"]=license_path.read_bytes()
     return version,entries
 
 

@@ -196,8 +196,13 @@ C_Container.GetContainerItemInfo=function() return {isLocked=true,isBound=true,h
 check(ns.CompareGear(b,AutoGear.NewScorer(),true,0,1)==nil,"locked bag item rejected")
 C_Item.GetItemInfo=oldInfo
 -- Cross-consumer arithmetic on identical exact links and equivalent profiles.
+-- Needs a sibling ForeverAuction checkout; skipped where it is not present (for example CI).
+local faPath="../ForeverAuction/ForeverAuction/Scoring.lua"
+local faFile=io.open(faPath,"rb")
+if faFile then
+    faFile:close()
 local fa={}
-assert(loadfile("../ForeverAuction/ForeverAuction/Scoring.lua"))("ForeverAuction",fa)
+assert(loadfile(faPath))("ForeverAuction",fa)
 local S=fa.Scoring
 loc,itemClass="INVTYPE_CHEST",4
 local hit={weights={INTELLECT=1,HIT_RATING=2},channel="SPELL"}
@@ -229,6 +234,9 @@ local bear=S.GetAdjustedInfo(lib,11,"feral","40-49",nil,"TANK")
 local canonical=lib.GetProfile("DRUID","FERAL_BEAR",40)
 for key,value in pairs(canonical.weights) do check(bear.weights[key]==value,"canonical bear weight "..key) end
 for key,value in pairs(bear.weights) do check(value==(canonical.weights[key] or 0),"no legacy Cat weight leakage "..key) end
+else
+    print("ForeverAuction sibling checkout not present: skipped cross-consumer checks (checks before skip: "..checks..")")
+end
 local count=0
 for _, classID in ipairs({1,2,3,4,5,7,8,9,11}) do
     for specKey in pairs(lib.GetSpecs(classID)) do

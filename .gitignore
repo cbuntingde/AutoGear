@@ -1,3 +1,9 @@
+# Local build, capture and scratch output
+dist/
+.local/
+__pycache__/
+*.pyc
+
 # WoW addon build artifacts
 *.bak
 *.tmp
